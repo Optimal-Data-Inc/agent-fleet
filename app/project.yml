@@ -1,0 +1,170 @@
+# The Xcode project is generated from this file: `xcodegen generate` (fleet app ship does it). Never edit the .xcodeproj.
+name: Fleet
+options:
+  bundleIdPrefix: org.optimaldata
+  deploymentTarget: { iOS: "26.0", macOS: "26.0", watchOS: "11.0" }
+  createIntermediateGroups: true
+settings:
+  base:
+    DEVELOPMENT_TEAM: 8P2Q8PGRM9
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
+    GENERATE_INFOPLIST_FILE: YES
+    INFOPLIST_KEY_CFBundleDisplayName: Fleet
+    INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+packages:
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm
+    from: "1.2.0"
+targets:
+  Fleet-iOS:
+    type: application
+    platform: iOS
+    # the widgets' views and intents are also in the app: sim.sh shows them (FLEET_PAGE=widget), and a Control Center button's intent runs in the app
+    sources: [Shared, iOS, Widgets/WidgetViews.swift, Widgets/WidgetIntents.swift]
+    dependencies: [{ package: SwiftTerm }, { sdk: AVKit.framework }, { target: Fleet-Share }, { target: Fleet-Widgets }, { target: Fleet-Watch }]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.optimaldata.fleet
+        PRODUCT_NAME: Fleet
+        TARGETED_DEVICE_FAMILY: "1"
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_NSCameraUsageDescription: Fleet scans the pairing code shown on your Mac.
+        INFOPLIST_KEY_NSFaceIDUsageDescription: Fleet checks it's you before running a command with your Mac password.
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: Fleet listens when you talk to Opti.
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: Fleet turns what you say to Opti into text.
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: Fleet sends the photos you pick to an agent.
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: Fleet saves the videos you choose to your photos.
+        INFOPLIST_FILE: iOS/Info.plist # adds the one key the generated Info.plist has no setting for
+        CODE_SIGN_ENTITLEMENTS: iOS/Fleet.entitlements
+  # The Apple Watch app. It talks to the Mac through the iPhone app (WatchConnectivity), so it carries no key of its own.
+  Fleet-Watch:
+    type: application
+    platform: watchOS
+    sources: [Watch]
+    dependencies: [{ target: Fleet-WatchWidgets }] # watch-face complications
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.optimaldata.fleet.watchkitapp
+        PRODUCT_NAME: FleetWatch
+        TARGETED_DEVICE_FAMILY: "4"
+        INFOPLIST_KEY_WKApplication: YES
+        INFOPLIST_KEY_WKCompanionAppBundleIdentifier: org.optimaldata.fleet
+  # They draw the list the Watch app saved; the two share it through a keychain group that fleet app ship signs in.
+  Fleet-WatchWidgets:
+    type: app-extension
+    platform: watchOS
+    sources: [WatchWidgets, Watch/WatchModel.swift]
+    info:
+      path: WatchWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: Fleet
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.optimaldata.fleet.watchkitapp.widgets
+        PRODUCT_NAME: FleetWatchWidgets
+        TARGETED_DEVICE_FAMILY: "4"
+        GENERATE_INFOPLIST_FILE: NO
+  # Home and lock screen widgets. Same keychain group as the share extension, to read the saved pairing.
+  Fleet-Widgets:
+    type: app-extension
+    platform: iOS
+    sources: [Widgets, Shared/FleetClient.swift, Shared/Pairing.swift]
+    info:
+      path: Widgets/Info.plist
+      properties:
+        CFBundleDisplayName: Fleet
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: Widgets/Widgets.entitlements
+      properties:
+        keychain-access-groups: [$(AppIdentifierPrefix)org.optimaldata.fleet]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.optimaldata.fleet.widgets
+        PRODUCT_NAME: FleetWidgets
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: NO
+  # "Save to Fleet" in the share sheet. It reads the app's saved pairing through the app's own keychain group.
+  Fleet-Share:
+    type: app-extension
+    platform: iOS
+    sources: [Share, Shared/FleetClient.swift, Shared/Pairing.swift]
+    info:
+      path: Share/Info.plist
+      properties:
+        CFBundleDisplayName: Save to Fleet
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            # shows whenever anything shared is a link or text, whatever else comes with it: the simple yes/no keys hide
+            # the extension as soon as an app adds a picture alongside the link (Instagram does)
+            NSExtensionActivationRule: >-
+              SUBQUERY(extensionItems, $e, SUBQUERY($e.attachments, $a,
+              ANY $a.registeredTypeIdentifiers UTI-CONFORMS-TO "public.url" OR
+              ANY $a.registeredTypeIdentifiers UTI-CONFORMS-TO "public.plain-text").@count >= 1).@count >= 1
+    entitlements:
+      path: Share/Share.entitlements
+      properties:
+        keychain-access-groups: [$(AppIdentifierPrefix)org.optimaldata.fleet]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.optimaldata.fleet.share
+        PRODUCT_NAME: FleetShare
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: NO
+  Fleet-Mac:
+    type: application
+    platform: macOS
+    sources: [Shared, Mac]
+    # AVKit by name: SwiftUI's VideoPlayer links only _AVKit_SwiftUI, and on the Mac the app then aborts the moment a video is shown
+    dependencies: [{ package: SwiftTerm }, { sdk: AVKit.framework }]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.optimaldata.fleet
+        PRODUCT_NAME: Fleet
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+        INFOPLIST_FILE: Mac/Info.plist
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: Fleet listens when you talk to Opti.
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: Fleet turns what you say to Opti into text.
+        ENABLE_HARDENED_RUNTIME: NO # ad hoc signed for this Mac; hardened runtime would need a microphone entitlement
+  FleetTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [Tests]
+    dependencies: [{ target: Fleet-Mac }]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.optimaldata.fleet.tests
+        BUNDLE_LOADER: $(TEST_HOST)
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Fleet.app/Contents/MacOS/Fleet
+  FleetTouchUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [TouchUITests]
+    dependencies: [{ target: Fleet-iOS }]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.optimaldata.fleet.touch-tests
+        TEST_TARGET_NAME: Fleet-iOS
+schemes:
+  Fleet-iOS:
+    build: { targets: { Fleet-iOS: all } }
+    test: { targets: [FleetTouchUITests] }
+  Fleet-Mac:
+    build: { targets: { Fleet-Mac: all, FleetTests: [test] } }
+    test: { targets: [FleetTests] }

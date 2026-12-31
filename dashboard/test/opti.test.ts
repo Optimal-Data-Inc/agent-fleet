@@ -1,0 +1,258 @@
+import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { isEcho, joinResults, speechChunks } from '../web/src/speech.ts'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+
+process.env.FLEET_DIR = mkdtempSync(join(tmpdir(), 'fleet-jarvis-'))
+writeFileSync(join(process.env.FLEET_DIR, 'config.json'), JSON.stringify({ port: 1, key: 'k', owner: 'Will' }))
+const { isGoodbye, instant, findAgent, summary, remember, memory, forget, readMemory, setMemory, SECTIONS, approvalWord, threadFor, newThread, addMessage, threads, messages, propose, pendingProposals, settleProposal, summarize, wantsRanking, needsApproval, macArgv, instantMac, history, addTurns, setMusicPaused, thread, deleteThread } = await import('../server/opti-local.ts')
+
+const agent = (name: string, extra: object = {}) => ({
+  name, controllable: true, tool: 'claude', pid: 1, cwd: '', task: '', age_s: 1, session_id: '', status: 'working', status_since: 0,
+  quick_replies: [], last_line: '', message: '', exit: '', ...extra,
+}) as any
+const agents = [
+  agent('importer-checkout', { status: 'needs_you', message: 'Start the 30 s pace run?', quick_replies: [{ key: '1', label: 'Yes, start it' }, { key: '2', label: 'No, write up first' }] }),
+  agent('ui-cards'), agent('ui-header'), agent('data-auth', { status: 'crashed' }),
+]
+
+describe('instant commands', () => {
+  it('status without AI', () => {
+    expect(instant('what needs me?', agents)!.say).toBe('One agent needs you: importer-checkout, asking Start the 30 s pace run. 2 working: ui-cards, ui-header. data-auth crashed.')
+    expect(instant('which agents need me', agents)).not.toBeNull()
+  })
+  it('yes picks the matching menu option', () => {
+    expect(instant('tell checkout yes', agents)!.actions[0]).toMatchObject({ type: 'key', agent: 'importer-checkout', key: '1' })
+    expect(instant('tell checkout no', agents)!.actions[0]).toMatchObject({ type: 'key', key: '2' })
+    expect(instant('answer importer-checkout 2', agents)!.actions[0]).toMatchObject({ type: 'key', key: '2' })
+  })
+  it('free text goes as a reply', () => {
+    expect(instant('tell ui-cards use the brand green', agents)!.actions[0]).toMatchObject({ type: 'reply', agent: 'ui-cards', text: 'use the brand green' })
+  })
+  it('ambiguous names ask', () => {
+    expect(findAgent(agents, 'ui')).toBe('ambiguous')
+    expect(instant('pause ui', agents)!.say).toMatch(/More than one/)
+  })
+  it('pause with a time, ideas, memory', () => {
+    expect(instant('pause checkout until 18:30', agents)!.actions[0]).toMatchObject({ type: 'pause', agent: 'importer-checkout', text: '18:30' })
+    expect(instant('idea: add CSV to export types', agents)!.actions[0]).toMatchObject({ type: 'idea', text: 'add CSV to export types' })
+    expect(instant('remember that the importer only runs on the build machine', agents)).toBeNull()
+    remember('the importer only runs on the build machine')
+    expect(memory()).toMatch(/build machine/)
+  })
+  it('anything else goes to Claude', () => {
+    expect(instant("what's the weather in Dallas", agents)).toBeNull()
+    expect(instant('pause the UI agents', agents)).toBeNull()
+  })
+  it('summary when quiet', () => expect(summary([])).toBe('Nothing needs you right now.'))
+})
+
+describe('conversations and approvals', () => {
+  it('reuses the active conversation and starts fresh on request', () => {
+    const t1 = threadFor()
+    addMessage(t1, 'you', 'where are we on the Billing importer?')
+    expect(threadFor().id).toBe(t1.id)
+    expect(threads()[0]).toMatchObject({ id: t1.id, title: 'where are we on the Billing importer?' })
+    const t2 = newThread()
+    expect(t2.id).not.toBe(t1.id)
+    expect(threadFor(t1.id).id).toBe(t1.id)
+    expect(messages(t1.id)).toHaveLength(1)
+  })
+  it('agent changes wait for a yes', () => {
+    const t = newThread()
+    const p = propose(t.id, { type: 'start', agent: '', text: 'fix Checkout pagination', key: '', tool: 'claude', model: '', effort: '', list: '', name: '' })
+    expect(p.summary).toBe('Start a Claude agent: “fix Checkout pagination”')
+    expect(pendingProposals(t.id)).toHaveLength(1)
+    settleProposal(p.id, 'approved', 'started checkout-fix')
+    expect(pendingProposals(t.id)).toHaveLength(0)
+    expect(summarize({ type: 'key', agent: 'importer', key: '1' } as any)).toBe('Press 1 in importer')
+  })
+  it('understands yes and no', () => {
+    for (const y of ['yes', 'Yeah.', 'do it', 'go ahead', 'sure', 'approve it', 'yes please']) expect(approvalWord(y)).toBe('yes')
+    for (const n of ['no', 'Nope', 'cancel', 'never mind']) expect(approvalWord(n)).toBe('no')
+    expect(approvalWord('yes and also check the logs')).toBeNull()
+  })
+})
+
+describe('ranking requests', () => {
+  it('recognises asking what to do next', () => {
+    for (const q of ['what should I do next?', 'rank my notes', 'prioritize my ideas', 'sort my notes by what is important', "what's most important"]) expect(wantsRanking(q)).toBe(true)
+    for (const q of ['what needs me?', 'idea: rank the vendors', 'tell checkout yes']) expect(wantsRanking(q)).toBe(false)
+  })
+})
+
+describe('ending a conversation', () => {
+  it('hears goodbyes, not questions', () => {
+    for (const q of ['Bye.', "that's all", 'Go away', 'thanks Jarvis', "thank you that's all", 'okay stop', "I'm done", 'never mind']) expect(isGoodbye(q)).toBe(true)
+    for (const q of ['stop the checkout agent', 'thanks, now pause billing', 'what needs me?', "that's all for checkout?"]) expect(isGoodbye(q)).toBe(false)
+  })
+})
+
+describe('Mac abilities', () => {
+  const mac = (m: object) => ({ type: 'mac', agent: '', text: '', key: '', tool: '', model: '', effort: '', list: '', name: '',
+    mac: { command: '', title: '', when: '', minutes: '', calendar: '', to: '', subject: '', body: '', app: '', where: '', value: '', ...m } }) as any
+  it('inferred writes are no longer gated; agent actions are', () => {
+    expect(needsApproval(mac({ command: 'music_pause' }))).toBe(false)
+    expect(needsApproval(mac({ command: 'window' }))).toBe(false)
+    expect(needsApproval({ type: 'kill' } as any)).toBe(true)
+    expect(needsApproval({ type: 'idea' } as any)).toBe(false)
+    expect(needsApproval({ type: 'idea_edit', edit: { done: 'done' } } as any)).toBe(false)
+    expect(needsApproval({ type: 'idea_edit', edit: { done: '' } } as any)).toBe(false)
+  })
+  it('turns actions into fleet mac argv', () => {
+    expect(macArgv(mac({ command: 'event', title: 'Dentist', when: '2026-10-30 15:00', minutes: '45' }).mac)).toEqual(['event', 'Dentist', '--at', '2026-10-30 15:00', '--minutes', '45'])
+    expect(macArgv(mac({ command: 'draft', to: 'sam@x.com', subject: 'Hi', body: 'Hello' }).mac)).toEqual(['draft', '--to', 'sam@x.com', '--subject', 'Hi', '--body', 'Hello'])
+    expect(macArgv(mac({ command: 'window', where: 'sideways', app: 'Safari' }).mac)).toEqual(['window', 'center', 'Safari'])
+    expect(macArgv(mac({ command: 'music_volume', value: '400' }).mac)).toEqual(['music', 'volume', '100'])
+    expect(() => macArgv(mac({ command: 'rm -rf' }).mac)).toThrow()
+  })
+  it('rejects app names that could break out of AppleScript', () => {
+    expect(() => macArgv(mac({ command: 'open_app', app: 'Safari" & do shell script "rm -rf ~' }).mac)).toThrow('unsafe app name')
+    expect(() => macArgv(mac({ command: 'window', where: 'left', app: 'Notes"' }).mac)).toThrow('unsafe app name')
+    expect(macArgv(mac({ command: 'open_app', app: "Visual Studio Code" }).mac)).toEqual(['open', 'Visual Studio Code'])
+  })
+  it('plays only real Spotify URIs', () => {
+    expect(macArgv(mac({ command: 'music_play', value: 'https://evil.example/" & quit' }).mac)).toEqual(['music', 'play'])
+    expect(macArgv(mac({ command: 'music_play', value: 'spotify:track:4uLU6hMCjMI75M1A2tKUQC' }).mac)).toEqual(['music', 'play', 'spotify:track:4uLU6hMCjMI75M1A2tKUQC'])
+  })
+  it('instant music and calendar', () => {
+    expect(instantMac('pause')!.argv).toEqual(['music', 'pause'])
+    expect(instantMac('Next song.')!.argv).toEqual(['music', 'next'])
+    expect(instantMac("what's playing?")!.argv).toEqual(['music', 'now'])
+    expect(instantMac('set volume to 30')!.argv).toEqual(['music', 'volume', '30'])
+    expect(instantMac("what's on today")!.argv).toEqual(['calendar', 'today'])
+    expect(instantMac('what do I have this week?')!.argv).toEqual(['calendar', 'week'])
+    expect(instantMac('open spotify')!.argv).toEqual(['open', 'Spotify'])
+    expect(instantMac('open the checkout agent')).toBeNull()
+    expect(instantMac('pause checkout')).toBeNull()
+  })
+  it('approval cards say exactly what will happen', () => {
+    expect(summarize(mac({ command: 'event', title: 'Dentist', when: '2026-10-30 15:00', minutes: '45' }))).toBe('Add to your calendar: “Dentist”, 2026-10-30 15:00 for 45 min')
+  })
+})
+
+describe('voice text', () => {
+  it('joins recognition results, whether iOS repeats the phrase or adds to it', () => {
+    expect(joinResults(['what needs', ' me today'])).toBe('what needs me today')
+    expect(joinResults(['what needs', 'what needs me', 'what needs me today'])).toBe('what needs me today')
+  })
+
+  it('speaks the first sentence alone so it starts sooner, then groups the rest', () => {
+    expect(speechChunks('Done. Checkout is working. Billing needs you. Shall I approve it?'))
+      .toEqual(['Done.', 'Checkout is working. Billing needs you. Shall I approve it?'])
+    expect(speechChunks('No punctuation here')).toEqual(['No punctuation here'])
+  })
+})
+
+describe('policy', () => {
+  const a = (type: any, extra: object = {}) => ({ type, agent: 'x', text: 't', key: '', tool: '', model: '', effort: '', list: '', name: '', ...extra }) as any
+  it('stopping an agent, its menus and risky work ask; everything else runs', () => {
+    for (const t of ['key', 'kill', 'run']) expect(needsApproval(a(t))).toBe(true)
+    for (const t of ['start', 'reply', 'pause', 'idea', 'remember', 'role']) expect(needsApproval(a(t))).toBe(false)
+    expect(needsApproval(a('idea_edit', { edit: { id: 1, text: '', notes: '', list: '', done: 'delete', priority: '' } }))).toBe(false)
+    for (const command of ['event', 'remind', 'draft', 'music_play', 'open_app']) expect(needsApproval(a('mac', { mac: { command } }))).toBe(false)
+  })
+  it('spoken commands never ask', () => {
+    expect(needsApproval(a('kill'), 'spoken')).toBe(false)
+  })
+})
+
+describe('API history', () => {
+  it('keeps the last 40 messages, starting at a plain user turn', () => {
+    const t = newThread()
+    addTurns(t.id, [{ role: 'user', content: 'hi' }, { role: 'assistant', content: [{ type: 'text', text: 'hello' }] }])
+    expect(history(t.id)).toEqual([{ role: 'user', content: 'hi' }, { role: 'assistant', content: [{ type: 'text', text: 'hello' }] }])
+    for (let i = 0; i < 15; i++) addTurns(t.id, [
+      { role: 'user', content: `q${i}` },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'x', name: 'fleet', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x', content: 'r' }] },
+      { role: 'assistant', content: `a${i}` },
+    ])
+    const h = history(t.id, 40)
+    expect(h.length).toBeLessThanOrEqual(40)
+    expect(h[0].role).toBe('user')
+    expect(typeof h[0].content).toBe('string')
+    expect(h.at(-1)).toEqual({ role: 'assistant', content: 'a14' })
+    deleteThread(t.id)
+    expect(history(t.id)).toEqual([])
+  })
+  it('remembers that it paused the music', () => {
+    const t = newThread()
+    expect(t.music_paused).toBe(0)
+    setMusicPaused(t.id, true)
+    expect(thread(t.id)!.music_paused).toBe(1)
+  })
+  it('addMessage returns the id', () => {
+    const t = newThread()
+    expect(typeof addMessage(t, 'you', 'x')).toBe('number')
+  })
+})
+
+describe('isEcho', () => {
+  it('ignores the mic hearing Opti itself', () => {
+    expect(isEcho('nothing needs you right now', 'Nothing needs you right now. Checkout is still importing.')).toBe(true)
+    expect(isEcho('stop that and tell checkout no', 'Nothing needs you right now.')).toBe(false)
+    expect(isEcho('', 'anything')).toBe(true)
+  })
+})
+
+describe('memory file', () => {
+  const dir = process.env.FLEET_DIR!
+  const file = join(dir, 'opti-memory.md')
+  it('migrates jarvis-memory.md into Notes once', () => {
+    if (existsSync(file)) unlinkSync(file)
+    writeFileSync(join(dir, 'jarvis-memory.md'), '- Jarvis is the general assistant (10/25/2026)\n')
+    expect(readMemory()).toBe('## Notes\n- Jarvis is the general assistant (10/25/2026)\n')
+    expect(existsSync(join(dir, 'jarvis-memory.md'))).toBe(false)
+    expect(readMemory()).toBe('## Notes\n- Jarvis is the general assistant (10/25/2026)\n') // no old file: unchanged
+  })
+  it('remembers into sections in a fixed order, unknown ones into Notes, and forgets by substring', () => {
+    setMemory('')
+    remember('likes British voices', 'preferences')
+    remember('Acme is a Delaware C corp', 'Company')
+    remember('the importer only runs on the build machine', 'Projects')
+    remember('loose end', 'whatever')
+    remember('another loose end')
+    const date = new Date().toLocaleDateString()
+    expect(memory()).toBe(`## Company\n- Acme is a Delaware C corp (${date})\n\n## Preferences\n- likes British voices (${date})\n\n## Projects\n- the importer only runs on the build machine (${date})\n\n## Notes\n- loose end (${date})\n- another loose end (${date})\n`)
+    expect(forget('LOOSE END')).toEqual({ n: 2, dropped: [`- loose end (${date})`, `- another loose end (${date})`] })
+    expect(forget('nothing like this')).toEqual({ n: 0, dropped: [] })
+    expect(() => forget('(')).toThrow('forget needs at least three characters')
+    expect(() => forget('ab')).toThrow('forget needs at least three characters')
+    expect(() => remember('  ')).toThrow('nothing to remember')
+    expect(memory()).not.toMatch(/loose end/)
+    expect(memory()).toMatch(/## Projects/)
+  })
+  it('keeps text before the first heading as Notes and trims the oldest Notes, then Projects, under 8000 chars', () => {
+    setMemory('- stray line\n## Will\n- takes Fridays off\n')
+    expect(memory()).toBe('## Will\n- takes Fridays off\n\n## Notes\n- stray line\n')
+    for (let i = 0; i < 60; i++) remember(`note ${i} ${'x'.repeat(100)}`, 'Notes')
+    for (let i = 0; i < 30; i++) remember(`project ${i} ${'x'.repeat(100)}`, 'Projects')
+    const m = memory()
+    expect(m.length).toBeLessThanOrEqual(8000)
+    expect(m).toMatch(/## Will\n- takes Fridays off/)
+    expect(m).toMatch(/## Notes/)
+    expect(m).not.toMatch(/note 0 /) // oldest notes went first
+    expect(m).toMatch(/project 29 /)
+    expect(readMemory().length).toBeGreaterThan(8000) // the file itself is untouched
+    expect(SECTIONS).toEqual(['Will', 'Company', 'Preferences', 'Projects', 'Notes'])
+  })
+  it('keeps hand-written headings and lines as written', () => {
+    setMemory('# Opti memory\n## Will\n- takes Fridays off\n## Health\n- allergic to penicillin\n')
+    remember('likes tea', 'Preferences')
+    const date = new Date().toLocaleDateString()
+    expect(readMemory()).toBe(`## Will\n- takes Fridays off\n\n## Preferences\n- likes tea (${date})\n\n## Notes\n# Opti memory\n\n## Health\n- allergic to penicillin\n`)
+    expect(forget('penicillin').n).toBe(1)
+    expect(readMemory()).not.toMatch(/## Health/)
+  })
+  it('a file it cannot read is an error, not an empty memory', () => {
+    rmSync(file, { force: true })
+    mkdirSync(file)
+    expect(() => readMemory()).toThrow()
+    expect(() => remember('x')).toThrow()
+    expect(memory()).toBe('')
+    rmSync(file, { recursive: true })
+    setMemory('')
+  })
+})

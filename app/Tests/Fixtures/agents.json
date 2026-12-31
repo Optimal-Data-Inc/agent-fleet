@@ -1,0 +1,82 @@
+[
+ {
+  "name": "asker",
+  "controllable": true,
+  "tool": "claude",
+  "pid": null,
+  "cwd": "/Users/me/project",
+  "task": "[busy] Fleet Mac and iOS app",
+  "age_s": 7022,
+  "session_id": "s1",
+  "status": "needs_you",
+  "status_since": 1794508381946,
+  "quick_replies": [
+   {
+    "key": "1",
+    "label": "Yes"
+   },
+   {
+    "key": "2",
+    "label": "No"
+   }
+  ],
+  "last_line": "",
+  "exit": "",
+  "message": "Apply the meals migration?",
+  "mode": "auto mode",
+  "working_line": "",
+  "ask": {
+   "id": "ask-1",
+   "kind": "question",
+   "plan": "",
+   "questions": [
+    {
+     "question": "Which key?",
+     "header": "Key",
+     "multiSelect": false,
+     "options": [
+      {
+       "label": "Old",
+       "description": "From February"
+      },
+      {
+       "label": "New"
+      }
+     ]
+    }
+   ]
+  },
+  "limit_reset": 0,
+  "key": "name:asker",
+  "folder_id": null,
+  "queued": [
+   {
+    "id": 7,
+    "text": "then push"
+   }
+  ]
+ },
+ {
+  "name": "future",
+  "controllable": true,
+  "tool": "claude",
+  "pid": 21996,
+  "cwd": "/Users/me/project",
+  "task": "[busy] Fleet Mac and iOS app",
+  "age_s": 7022,
+  "session_id": "s2",
+  "status": "some_new_status",
+  "status_since": 1794508381946,
+  "quick_replies": [],
+  "last_line": "",
+  "exit": "",
+  "message": "",
+  "mode": "auto mode",
+  "working_line": "Thinking\u2026",
+  "ask": null,
+  "limit_reset": 0,
+  "key": "sid:s2",
+  "folder_id": 1,
+  "queued": []
+ }
+]

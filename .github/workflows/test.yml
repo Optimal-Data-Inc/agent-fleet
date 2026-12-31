@@ -1,0 +1,20 @@
+# Every push: the fleet CLI's self-test, then the dashboard's typecheck and tests.
+# ponytail: Linux only (macOS minutes cost 10x on a private repo); the Swift app's tests stay local (app/build.sh test).
+name: test
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 26, cache: npm, cache-dependency-path: dashboard/package-lock.json }
+      - run: sudo apt-get install -y tmux
+      - run: python3 fleet selftest
+      - run: npm ci
+        working-directory: dashboard
+      - run: npx tsc --noEmit
+        working-directory: dashboard
+      - run: npx vitest run
+        working-directory: dashboard

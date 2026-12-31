@@ -1,0 +1,82 @@
+<title>Swipe</title>
+<meta name="description" content="Fast yes/no over many items, one card at a time: swipe right for yes, left for no, or tap. Returns the ids of yes, no and skipped.">
+<meta name="fleet-data" content='{"items": [{"id": "a1", "text": "Short question or name", "detail": "optional second line", "image": "image:/full/path.jpg (optional)"}], "yes": "Keep (optional button label)", "no": "Drop (optional)"}'>
+<style>
+  body { display: flex; flex-direction: column; padding: 12px 16px calc(16px + env(safe-area-inset-bottom)); gap: 12px; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
+  #top { display: flex; justify-content: space-between; align-items: center; color: var(--dim); font-size: 15px; min-height: 44px; }
+  #top button { background: none; border: 0; color: var(--text); padding: 0 4px; font-weight: 600; }
+  button:disabled { opacity: .35; }
+  #stage { flex: 1; min-height: 0; position: relative; }
+  #card { position: absolute; inset: 0; background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 20px; display: flex; flex-direction: column; gap: 12px; justify-content: center; text-align: center; overflow: hidden; }
+  #card.go { transition: transform .18s ease-out, opacity .18s; }
+  #card img { min-height: 0; flex: 1; object-fit: contain; width: 100%; border-radius: 12px; pointer-events: none; }
+  #text { font-size: 24px; font-weight: 650; line-height: 1.25; overflow-wrap: anywhere; white-space: pre-line; }
+  #detail { color: var(--dim); overflow-wrap: anywhere; white-space: pre-line; }
+  .words { overflow-y: auto; touch-action: pan-y; max-height: 100%; flex-shrink: 1; }
+  #hint { position: absolute; top: 18px; padding: 4px 12px; border-radius: 8px; font-weight: 700; color: #fff; opacity: 0; }
+  #row { display: grid; grid-template-columns: 1fr auto 1fr; gap: 10px; }
+  #row button, #send { border: 0; border-radius: 16px; min-height: 58px; font-weight: 700; padding: 0 16px; }
+  #no { background: var(--no); color: #fff; } #yes, #send { background: var(--yes); color: #fff; }
+  #skip { background: var(--card); border: 1px solid var(--line) !important; }
+</style>
+<body>
+  <div id="top"><button id="undo">Undo</button><span id="n" aria-live="polite"></span></div>
+  <div id="stage"><div id="card"><div id="hint"></div><img id="pic" alt=""><div class="words"><div id="text" aria-live="polite"></div><div id="detail"></div></div></div></div>
+  <div id="row"><button id="no"></button><button id="skip">Skip</button><button id="yes"></button></div>
+  <button id="send" hidden>Send answers</button>
+  <script>
+    const $ = id => document.getElementById(id)
+    const data = fleet.data || {}, items = Array.isArray(data) ? data : data.items || []
+    const label = { yes: data.yes || 'Yes', no: data.no || 'No', skipped: 'Skip' }
+    let picks = Array.isArray(fleet.saved) ? fleet.saved : [] // 'yes' | 'no' | 'skipped', in item order
+    let busy = false
+    $('yes').textContent = label.yes; $('no').textContent = label.no
+    const count = k => picks.filter(p => p === k).length
+
+    function draw() {
+      const i = picks.length, it = items[i], over = i >= items.length, card = $('card')
+      card.classList.remove('go'); card.style.transform = ''; card.style.opacity = 1; $('hint').style.opacity = 0
+      $('undo').disabled = !i
+      $('n').textContent = over ? 'All done' : `${i + 1} of ${items.length}`
+      $('row').hidden = over; $('row').style.display = over ? 'none' : ''; $('send').hidden = !over
+      const pic = !over && typeof it.image === 'string' && it.image.startsWith('data:')
+      $('pic').style.display = pic ? '' : 'none'; if (pic) $('pic').src = it.image
+      $('text').textContent = over ? 'That was the last one' : typeof it === 'string' ? it : it.text || ''
+      $('detail').textContent = over ? `${label.yes}: ${count('yes')}   ${label.no}: ${count('no')}   Skipped: ${count('skipped')}` : it.detail || ''
+    }
+    function pick(p) {
+      if (busy || picks.length >= items.length) return
+      busy = true
+      const card = $('card'), x = p === 'yes' ? 1 : p === 'no' ? -1 : 0
+      card.classList.add('go'); card.style.transform = x ? `translateX(${x * 120}%) rotate(${x * 12}deg)` : 'translateY(-40px)'; card.style.opacity = 0
+      setTimeout(() => { picks.push(p); fleet.save(picks); busy = false; draw() }, matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 160)
+    }
+    $('yes').onclick = () => pick('yes'); $('no').onclick = () => pick('no'); $('skip').onclick = () => pick('skipped')
+    $('undo').onclick = () => { if (!busy) { picks.pop(); fleet.save(picks); draw() } }
+    $('send').onclick = () => {
+      const of = k => items.filter((_, i) => picks[i] === k).map(it => (typeof it === 'string' ? it : it.id ?? it.text))
+      fleet.answer({ yes: of('yes'), no: of('no'), skipped: of('skipped') })
+    }
+    addEventListener('keydown', e => { const k = { ArrowRight: 'yes', ArrowLeft: 'no', ArrowDown: 'skipped' }[e.key]; if (k) pick(k) })
+
+    let from = null
+    const stage = $('stage'), card = $('card')
+    stage.onpointerdown = e => { if (!busy && picks.length < items.length) { from = e.clientX; stage.setPointerCapture(e.pointerId); card.classList.remove('go') } }
+    stage.onpointermove = e => {
+      if (from === null) return
+      const dx = e.clientX - from, h = $('hint')
+      card.style.transform = `translateX(${dx}px) rotate(${dx / 25}deg)`
+      h.textContent = dx > 0 ? label.yes : label.no
+      h.style.cssText = `opacity:${Math.min(1, Math.abs(dx) / 90)};background:var(--${dx > 0 ? 'yes' : 'no'});${dx > 0 ? 'left' : 'right'}:18px`
+    }
+    const drop = e => {
+      if (from === null) return
+      const dx = e.type === 'pointerup' ? e.clientX - from : 0
+      from = null
+      if (Math.abs(dx) > 90) return pick(dx > 0 ? 'yes' : 'no')
+      card.classList.add('go'); card.style.transform = ''; $('hint').style.opacity = 0
+    }
+    stage.onpointerup = drop; stage.onpointercancel = drop
+    draw()
+  </script>
+</body>

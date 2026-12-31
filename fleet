@@ -1,0 +1,1941 @@
+#!/usr/bin/env python3
+"""fleet: see, reattach and stop the coding agents (Claude, Codex, Cursor, Copilot, Antigravity) on this machine.
+
+START & RETURN
+  fleet new NAME         start a protected session called NAME in this folder, then run claude/codex/agent in it
+  fleet new NAME --tool claude|codex|cursor|copilot|agy [--model M] [--effort E] [--profile P] [--detach] [PROMPT]
+                         start NAME already running that tool, optionally with a first prompt
+  fleet resume [NAME]    go back into NAME (no name: the only session, or a list if there are several)
+  fleet peek NAME        print the last 40 lines of NAME's screen without going into it
+  fleet rename OLD NEW   rename a session
+
+SEE
+  fleet                  the agents you started, their status, what they're doing, and any follow-up waiters
+  fleet all              same, plus background helpers (desktop apps, Codex service, chrome bridge, claude-mem)
+  fleet json             the same agents as JSON (what the dashboard reads)
+  fleet read chat NAME [N]   NAME's last N messages (default 40), from the tool's own log
+  fleet read /api/PATH [N]   anything the dashboard knows, read-only: agents, changes, history, ideas, paused, usage
+
+LATER
+  fleet pause NAME [--until WHEN]   stop NAME's agent but keep its conversation; WHEN (18:30, +2h) brings it back
+  fleet adopt PID [NAME] move an agent running in a plain terminal window into Fleet, same conversation
+  fleet paused           list paused agents
+  fleet unpause ID|NAME  bring a paused agent back in a new session with its conversation
+  fleet idea [-l LIST] [-p low|medium|high] TEXT   jot an idea (lands in Brain Dump unless you name a list)
+  fleet checklist TITLE < STEPS   a checklist for the owner from STEPS on stdin: one step per line, '## ' lines are headings
+  fleet secret set NAME  save a key for agents at a hidden prompt (list, rm NAME); they never see the value
+  fleet secret ask NAME [WHY]   (agents) ask the owner for a key: a paste box shows on the agent's page in the app
+  fleet secret run NAME[,NAME] -- COMMAND   run COMMAND with those keys as environment variables, values blanked from its output
+  fleet sudo WHY -- COMMAND   (agents) ask the owner to run COMMAND with the Mac password, typed on the agent's page in the app
+  fleet tool list        (agents) small screens the owner kept, what each is for and the data it takes; look here before building one
+  fleet tool open NAME|PAGE.html WHY < DATA.json   (agents) open one on this agent's page in the app; the answer comes back as a message
+  fleet tool show NAME   (agents) a kept tool's page, to improve or learn from
+  fleet role [NAME]      your scheduled roles (the dashboard's Team tab), or what NAME needs from you
+  fleet role NAME answer N TEXT | tell TEXT | run   answer its question N, tell it something, or run it now
+  fleet restore [DATE]   list the daily backups of your ideas, or put ideas and lists back as they were on DATE
+  fleet import-notes [--dry-run]   copy your numbered Apple Notes checklists into Ideas (needs Full Disk Access)
+
+DASHBOARD
+  fleet dash             open the dashboard in your browser
+  fleet dash app         open it in Safari to add to your Dock as a Mac app
+  fleet mac …            what Opti can do on this Mac: music, calendar, reminders, draft, apps, open, window, screen
+  fleet ask TEXT         ask Opti (the dashboard's assistant) from any terminal or script
+  fleet dash siri [FILE] make the "Hey Siri, Opti" shortcut for your iPhone (default ~/Desktop/Opti.shortcut)
+  fleet dash share [FILE] make the "Save to Fleet" share-sheet shortcut: share a reel or link from any app; it lands in Shared, broken down
+  fleet dash install     run the dashboard at login and put it on your tailnet for your phone (--local: Mac only)
+  fleet dash update      after changing the dashboard's code: rebuild the page and restart the server
+  fleet app pair         print the link that pairs the iPhone app with this Mac (the Mac app shows it as a QR code)
+  fleet app ship [--mac] build the native app: install the Mac one, upload the iPhone one to TestFlight (--mac: skip the upload)
+  fleet dash uninstall   stop it and remove it from login items
+  fleet memory           what Opti remembers about you and the project (the same file every agent can read)
+  fleet remember TEXT [--section NAME]   add a line to Opti's memory (sections: your name, Company, Preferences, Projects, Notes)
+  fleet hooks install    let Claude Code report its status instantly and take answers to its questions and plans from the dashboard (uninstall to undo)
+  fleet tts install      a natural voice for Opti (Kokoro, runs on this Mac, ~350 MB)
+
+STOP
+  fleet kill PID|NAME    stop one agent or waiter (by PID) or a whole session (by NAME)
+  fleet kill --all       stop every agent and waiter you started, after a y/N prompt
+  fleet tmux-restart     new agents die at once (e.g. "Operation not permitted"): restart tmux, agents keep their conversations
+                         (never touches background helpers or the agent that ran it)
+
+INSIDE A SESSION (tmux keys: press Ctrl-b, let go, then the key)
+  Ctrl-b d               leave the session; the agent keeps running (fleet resume to come back)
+  Ctrl-b [               scroll mode: arrows/PgUp to scroll, q to exit
+
+WHERE column
+  safe · NAME · background   protected, keeps running with no window open
+  safe · NAME · on screen    protected, currently open in a window
+  dies with window           not protected: closing that window or a Termius drop kills it
+
+Agents only survive a dropped connection when started with `fleet new`. `fleet help` shows this.
+"""
+import argparse
+import glob
+import json
+import os
+import re
+import secrets
+import shlex
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+HOME = os.path.expanduser('~')
+FLEET = os.path.realpath(__file__)
+FLEET_DIR = os.environ.get('FLEET_DIR', f'{HOME}/.fleet')
+CLAUDE_SETTINGS = os.environ.get('FLEET_CLAUDE_SETTINGS', f'{HOME}/.claude/settings.json')
+NAME_RE = re.compile(r'^[A-Za-z0-9._-]{1,40}$')
+# basename of argv[0], or of an argv[1] path (`node /…/codex`) -> tool; `agent` is Cursor's CLI here
+TOOLS = {'claude': 'claude', 'codex': 'codex', 'cursor-agent': 'cursor', 'agent': 'cursor',
+         'copilot': 'copilot', 'agy': 'agy'}
+WAITER = re.compile(r'\buntil\b.*\bsleep\b|codex exec resume')
+
+# How to launch each tool. '{}' is replaced by the value; None means the tool has no such option.
+# Flags come from each tool's --help (2026-10-23).
+LAUNCH = {
+    'claude':  dict(bin='claude', prompt=[], model=['--model', '{}'], effort=['--effort', '{}'], resume=['--resume', '{}']),
+    'codex':   dict(bin='codex', prompt=[], model=['-m', '{}'], effort=['-c', 'model_reasoning_effort={}'], resume=['resume', '{}']),
+    'cursor':  dict(bin='cursor-agent', prompt=[], model=['--model', '{}'], effort=None, resume=['--resume', '{}']),
+    'copilot': dict(bin='copilot', prompt=['-i'], model=['--model', '{}'], effort=['--reasoning-effort', '{}'], resume=['--resume={}']),
+    'agy':     dict(bin='agy', prompt=['-i'], model=['--model', '{}'], effort=['--effort', '{}'], resume=['--conversation', '{}']),
+}
+# Test-only tools: FLEET_EXTRA_TOOLS="fake=/abs/fake-agent.sh,other=/abs/x"
+for _spec in filter(None, os.environ.get('FLEET_EXTRA_TOOLS', '').split(',')):
+    _name, _bin = _spec.split('=', 1)
+    LAUNCH[_name] = dict(bin=_bin, prompt=[], model=None, effort=None, resume=None)
+    TOOLS[os.path.basename(_bin)] = _name
+
+
+def out(*cmd):
+    return subprocess.run(cmd, capture_output=True, text=True).stdout
+
+
+def snapshot():
+    procs = {}
+    # split('\n'), not splitlines(): a prompt holding U+2028 etc. would cut a ps row in half
+    for line in filter(None, out('ps', '-axo', 'pid=,ppid=,etime=,tty=,command=').split('\n')):
+        pid, ppid, age, tty, cmd = line.split(None, 4)
+        procs[int(pid)] = dict(pid=int(pid), ppid=int(ppid), age=age, tty=tty, cmd=cmd)
+    return procs
+
+
+def tool(cmd):
+    # ponytail: splits on spaces, fine while agent binaries live in space-free paths
+    argv = cmd.split()
+    for arg in argv[:1] + [a for a in argv[1:2] if '/' in a]:  # `distnoted agent` is not Cursor
+        if os.path.basename(arg) in TOOLS:
+            return TOOLS[os.path.basename(arg)]
+
+
+def ancestors(procs, pid):
+    pid = procs[pid]['ppid'] if pid in procs else 0
+    while pid in procs and pid > 1:
+        yield pid
+        pid = procs[pid]['ppid']
+
+
+def find(procs):
+    """Top-level agents and waiters (a match nested under another match is part of its parent)."""
+    agents = {p: tool(v['cmd']) for p, v in procs.items() if tool(v['cmd'])}
+    waiters = {p for p, v in procs.items() if WAITER.search(v['cmd'])}
+    top_agents = [p for p in agents if not any(a in agents for a in ancestors(procs, p))]
+    top_waiters = [p for p in waiters if not any(a in waiters for a in ancestors(procs, p))]
+    return agents, sorted(top_agents), sorted(top_waiters)
+
+
+def service(procs, pid):
+    """Label for agent processes that belong to an app or tool rather than a session you started."""
+    cmd, parent = procs[pid]['cmd'], procs.get(procs[pid]['ppid'], {}).get('cmd', '')
+    if '.app/' in cmd or 'app-server' in cmd:
+        return 'app/service'
+    if '--chrome-native-host' in cmd:
+        return 'chrome bridge'
+    if 'claude-mem' in parent:
+        return 'claude-mem observer'
+    if '--no-session-persistence' in cmd or '--json-schema' in cmd:
+        return 'one-shot helper'  # e.g. the dashboard's smart features (claude -p)
+
+
+def panes():
+    """pane pid -> (session, attached client count)"""
+    res = {}
+    for line in out('tmux', 'list-panes', '-a', '-F', '#{pane_pid} #{session_attached} #{session_name}').splitlines():
+        pid, attached, name = line.split(' ', 2)
+        res[int(pid)] = (name, int(attached))
+    return res
+
+
+def cwds(pids):
+    res, pid = {}, None
+    if pids:
+        for line in out('lsof', '-a', '-d', 'cwd', '-Fn', '-p', ','.join(map(str, pids))).splitlines():
+            if line[:1] == 'p':
+                pid = int(line[1:])
+            elif line[:1] == 'n':
+                res[pid] = line[1:]
+    return res
+
+
+def secs(etime):
+    days, _, hms = etime.rpartition('-')
+    total = 0
+    for part in hms.split(':'):
+        total = total * 60 + int(part)
+    return total + int(days or 0) * 86400
+
+
+def claude_task(pid):
+    """Claude Code writes ~/.claude/sessions/<pid>.json; the session's transcript carries its title."""
+    try:
+        with open(f'{HOME}/.claude/sessions/{pid}.json') as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        return ''
+    title = meta.get('name', '')
+    for path in glob.glob(f'{HOME}/.claude/projects/*/{meta.get("sessionId")}.jsonl'):
+        with open(path, 'rb') as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 2_000_000))  # titles are re-written often; the tail has the latest
+            for line in f:
+                if b'-title"' in line:
+                    try:
+                        d = json.loads(line)
+                    except ValueError:
+                        continue
+                    title = d.get('customTitle') or d.get('aiTitle') or title
+    return f"[{meta.get('status', '?')}] {title}"
+
+
+def codex_thread(cmd, cwd, started_ms):
+    """(id, title) of the Codex thread this process runs, or None. Codex hosts every thread in one shared daemon,
+    so its process can't say which is its own: match the id it resumed or the prompt it was launched with."""
+    dbs = sorted(glob.glob(f'{HOME}/.codex/state_*.sqlite'))
+    if not dbs or not cwd:
+        return None
+    try:
+        rows = sqlite3.connect(f'file:{dbs[-1]}?mode=ro', uri=True).execute(
+            "SELECT id, coalesce(nullif(name, ''), nullif(title, ''), first_user_message), first_user_message, updated_at_ms"
+            " FROM threads WHERE cwd = ? AND archived = 0 AND coalesce(thread_source, 'user') = 'user'"  # not guardian reviews
+            " ORDER BY updated_at_ms DESC LIMIT 300", (cwd,)).fetchall()
+    except sqlite3.Error:
+        return None
+    flat = ' '.join(cmd.split())
+    hit = (next((r for r in rows if r[0] in cmd), None)
+           or next((r for r in rows if r[2].strip() and ' '.join(r[2].split())[:100] in flat), None)
+           # ponytail: launched with no prompt, take the newest thread since it started; two of those in one folder can collide
+           or next((r for r in rows if (r[3] or 0) >= started_ms), None))
+    return (hit[0], hit[1]) if hit else None
+
+
+def codex_task(cmd, cwd, started_ms):
+    t = codex_thread(cmd, cwd, started_ms)
+    return t[1] if t else '(no prompt yet)'
+
+
+def newest_since(pattern, started_s, strip=''):
+    # ponytail: these tools don't record which process owns a session, so this takes the newest one touched since the
+    # process started; two agents of the same tool started together can resolve to the same id.
+    hits = [(os.path.getmtime(p), p) for p in glob.glob(pattern) if os.path.getmtime(p) >= started_s]
+    return os.path.basename(max(hits)[1]).removesuffix(strip) if hits else ''
+
+
+def session_id(tool_name, pid, cwd, started_s, cmd=''):
+    """The id each tool's own resume flag takes, or '' when it can't be found."""
+    if tool_name == 'claude':
+        try:
+            with open(f'{HOME}/.claude/sessions/{pid}.json') as f:
+                return json.load(f).get('sessionId', '')
+        except (OSError, ValueError):
+            # no session file (some terminals): the newest transcript in this folder's project dir
+            slug = re.sub(r'[^A-Za-z0-9]', '-', cwd or '')
+            sid = newest_since(f'{HOME}/.claude/projects/{slug}/*.jsonl', started_s, '.jsonl') if cwd else ''
+            # a Claude that hasn't started yet must not borrow the conversation of another one working in the same folder
+            return '' if sid and any(sid in open(f).read() for f in glob.glob(f'{HOME}/.claude/sessions/*.json')) else sid
+    if tool_name == 'codex':
+        t = codex_thread(cmd, cwd, int(started_s * 1000))
+        return t[0] if t else ''
+    if tool_name == 'cursor':
+        return newest_since(f'{HOME}/.cursor/chats/*/*', started_s)
+    if tool_name == 'copilot':
+        return newest_since(f'{HOME}/.copilot/session-state/*', started_s)
+    if tool_name == 'agy':
+        return newest_since(f'{HOME}/.gemini/antigravity-cli/conversations/*.db', started_s, '.db')
+    return ''
+
+
+def task(procs, pid, tool_name, cwd):
+    if service(procs, pid) in ('app/service', 'chrome bridge'):  # services host many threads; a guess would mislead
+        return ''
+    if tool_name == 'claude':
+        return claude_task(pid)
+    if tool_name == 'codex' and cwd:
+        return codex_task(procs[pid]['cmd'], cwd, int((time.time() - secs(procs[pid]['age'])) * 1000))
+    return ''
+
+
+def pane_of(procs, pid, pane_map):
+    return next((pane_map[a] for a in [pid, *ancestors(procs, pid)] if a in pane_map), None)
+
+
+def where(procs, pid, pane_map):
+    if service(procs, pid):
+        return service(procs, pid)
+    pane = pane_of(procs, pid, pane_map)
+    if pane:
+        return f"safe · {pane[0]} · {'on screen' if pane[1] else 'background'}"
+    return 'dies with window'
+
+
+def owner(procs, pid, agents):
+    return next((f'{agents[a]} {a}' for a in ancestors(procs, pid) if a in agents), 'detached')
+
+
+def rows(procs, everything=False):
+    """One dict per top-level agent; feeds both the table and `fleet json`."""
+    agents, top, _ = find(procs)
+    top = top if everything else [p for p in top if not service(procs, p)]
+    pane_map, dirs, mine = panes(), cwds(top), set(ancestors(procs, os.getpid()))
+    res = []
+    for p in top:
+        cwd, age_s, pane = dirs.get(p, ''), secs(procs[p]['age']), pane_of(procs, p, pane_map)
+        res.append(dict(pid=p, tool=agents[p], age=procs[p]['age'], age_s=age_s, cwd=cwd,
+                        session=pane[0] if pane else None, where=where(procs, p, pane_map),
+                        task=task(procs, p, agents[p], cwd).replace('\n', ' '),
+                        session_id=session_id(agents[p], p, cwd, time.time() - age_s, procs[p]['cmd']),
+                        service=service(procs, p), mine=p in mine))
+    return res
+
+
+def config():
+    """~/.fleet/config.json: the dashboard's port and access key (created on first use, readable only by you)."""
+    path = f'{FLEET_DIR}/config.json'
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        os.makedirs(FLEET_DIR, mode=0o700, exist_ok=True)
+        cfg = {'port': 7878, 'key': secrets.token_hex(24)}
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            json.dump(cfg, f)
+        return cfg
+
+
+def api(method, path, body=None, timeout=2.0):
+    cfg = config()
+    req = urllib.request.Request(f'http://127.0.0.1:{cfg["port"]}{path}', method=method,
+                                 data=None if body is None else json.dumps(body).encode(),
+                                 headers={'X-Fleet-Key': cfg['key'], 'Content-Type': 'application/json'})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read() or 'null')
+
+
+def statuses():
+    # ponytail: status lives in the dashboard server; without it the column shows '–'
+    try:
+        return {a['pid']: a['status'] for a in api('GET', '/api/agents', timeout=0.3)}
+    except Exception:
+        return {}
+
+
+def show(procs, everything=False):
+    agents, top, waiters = find(procs)
+    hidden = [p for p in top if service(procs, p)]
+    listed, status = rows(procs, everything), statuses()
+    print(f'{"PID":>6}  {"TOOL":<8}{"STATUS":<10}{"AGE":>11}  {"WHERE":<30}{"DIR":<16}TASK')
+    for r in listed:
+        label = os.path.basename(r['cwd']) or r['cwd'] or '?'
+        what = r['task'][:60] + ('  <- ran fleet' if r['mine'] else '')
+        st = (status.get(r['pid']) or '–').replace('_', ' ')
+        print(f'{r["pid"]:>6}  {r["tool"]:<8}{st:<10}{r["age"]:>11}  {r["where"]:<29} {label[:15]:<16}{what}')
+    if not listed:
+        print('  (no agents running)')
+    if hidden and not everything:
+        print(f'  + {len(hidden)} background helpers (fleet all)')
+    if waiters:
+        print(f'\nWAITERS\n{"PID":>6}  {"OWNER":<14}{"AGE":>12}  COMMAND')
+        for p in waiters:
+            print(f'{p:>6}  {owner(procs, p, agents):<14}{procs[p]["age"]:>12}  {procs[p]["cmd"][:90]}')
+
+
+def kill_tree(procs, pid):
+    for child in [c for c, v in procs.items() if v['ppid'] == pid]:
+        kill_tree(procs, child)
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+
+
+def kill(procs, target):
+    agents, top, waiters = find(procs)
+    if target == '--all':
+        mine = set(ancestors(procs, os.getpid()))
+        doomed = [p for p in top + waiters if p not in mine and not service(procs, p)]
+        if not doomed:
+            return print('Nothing to kill.')
+        for p in doomed:
+            print(f'{p:>6}  {agents.get(p, "waiter"):<7}{procs[p]["cmd"][:80]}')
+        if input(f'Kill these {len(doomed)}? [y/N] ').strip().lower() != 'y':
+            return print('Cancelled.')
+        for p in doomed:
+            kill_tree(procs, p)
+        return print(f'Sent SIGTERM to {len(doomed)}.')
+    if target.isdigit() and (int(target) in agents or int(target) in waiters):
+        pid = int(target)
+        kill_tree(procs, pid)
+        return print(f'Sent SIGTERM to {pid} and its children.')
+    if subprocess.run(['tmux', 'kill-session', '-t', f'={target}'], capture_output=True).returncode:
+        sys.exit(f'{target} is not an agent PID, a waiter PID, or a session name (see `fleet`).')
+    print(f'Killed tmux session {target}.')
+
+
+def has_session(name):
+    return not subprocess.run(['tmux', 'has-session', '-t', f'={name}'], capture_output=True).returncode
+
+
+def attach(name):
+    verb = 'switch-client' if os.environ.get('TMUX') else 'attach-session'
+    os.execvp('tmux', ['tmux', verb, '-t', f'={name}'])
+
+
+def start(name, cwd, argv=None):
+    """New detached session NAME in CWD: a plain shell, or ARGV run through a login shell (for PATH).
+    With ARGV the pane stays after the agent exits so the dashboard can read the exit code."""
+    # caffeinate -s keeps the Mac awake while the session lives, but only on AC power; on battery it sleeps normally
+    shell = os.environ.get('SHELL', '/bin/zsh')
+    keepawake = ['caffeinate', '-ms'] if shutil.which('caffeinate') else []  # macOS only; Linux just gets the shell
+    cmd = [shell, '-lic', shlex.join(argv)] if argv else [shell]
+    remain = [';', 'set-option', '-w', '-t', f'={name}:', 'remain-on-exit', 'on'] if argv else []
+    subprocess.run(['tmux', 'new-session', '-d', '-s', name, '-c', cwd, *keepawake, *cmd, *remain], check=True)
+    # ponytail: fixed 1.6 s watch; an agent that can't start dies at once, so say why instead of leaving a dead pane
+    for _ in range(8 if argv else 0):
+        time.sleep(0.2)
+        if out('tmux', 'display', '-p', '-t', f'={name}:', '#{pane_dead}').strip() == '1':
+            why = '\n'.join(l for l in out('tmux', 'capture-pane', '-p', '-S', '-200', '-t', f'={name}:').splitlines() if l.strip())
+            subprocess.run(['tmux', 'kill-session', '-t', f'={name}'], capture_output=True)
+            hint = ('\ntmux has lost macOS permission to read this folder. fleet tmux-restart fixes it '
+                    '(agents keep their conversations).') if 'Operation not permitted' in why or 'EPERM' in why else ''
+            sys.exit(f'{name} exited right away:\n' + '\n'.join(why.splitlines()[-6:]) + hint)
+
+
+def open_session(name):
+    if not has_session(name):
+        start(name, os.getcwd())
+    attach(name)
+
+
+def db():
+    os.makedirs(FLEET_DIR, mode=0o700, exist_ok=True)
+    con = sqlite3.connect(f'{FLEET_DIR}/fleet.db')
+    con.row_factory = sqlite3.Row
+    con.execute('PRAGMA journal_mode=WAL')
+    with open(os.path.join(os.path.dirname(FLEET), 'schema.sql')) as f:
+        con.executescript(f.read())
+    have = {r[1] for r in con.execute('PRAGMA table_info(ideas)')}
+    for col, kind in IDEA_COLUMNS.items():  # same list as dashboard/server/store.ts
+        if col not in have:
+            con.execute(f'ALTER TABLE ideas ADD COLUMN {col} {kind}')
+    list_cols = {r[1] for r in con.execute('PRAGMA table_info(lists)')}  # same as dashboard/server/store.ts
+    if 'kind' not in list_cols:
+        con.execute("ALTER TABLE lists ADD COLUMN kind TEXT NOT NULL DEFAULT 'ideas'")
+    if 'section' not in list_cols:
+        con.execute('ALTER TABLE lists ADD COLUMN section TEXT')
+    for table in ('lists', 'ideas'):  # same as dashboard/server/projects.ts
+        if 'project_id' not in {r[1] for r in con.execute(f'PRAGMA table_info({table})')}:
+            con.execute(f'ALTER TABLE {table} ADD COLUMN project_id INTEGER')
+    if 'resume_at' not in {r[1] for r in con.execute('PRAGMA table_info(paused)')}:
+        con.execute('ALTER TABLE paused ADD COLUMN resume_at INTEGER')
+    return con
+
+
+def project_id(con):
+    """The project whose folder holds the folder this ran in (the deepest one). None when there is none:
+    the dashboard then files the note into the project it is working in."""
+    here = os.getcwd()
+    rows = [r for r in con.execute('SELECT id, folder FROM projects') if here == r[1] or here.startswith(r[1] + os.sep)]
+    return max(rows, key=lambda r: len(r[1]))[0] if rows else None
+
+
+def ensure_list(con, name, pid, kind='ideas', pos=100):
+    con.execute('INSERT INTO lists (name, position, kind, project_id) SELECT ?, ?, ?, ? WHERE NOT EXISTS'
+                ' (SELECT 1 FROM lists WHERE name = ? AND project_id IS ?)', (name, pos, kind, pid, name, pid))
+
+
+def launch_argv(tool_name, prompt='', model='', effort='', resume='', extra='', about='', deny=''):
+    spec = LAUNCH.get(tool_name)
+    if not spec:
+        sys.exit(f'Unknown tool {tool_name!r}. Tools: {", ".join(LAUNCH)}.')
+    argv = [spec['bin']]
+    for value, key in ((resume, 'resume'), (model, 'model'), (effort, 'effort')):
+        if value and spec[key] is None:
+            sys.exit(f'{tool_name} has no {key} option.')
+        if value:
+            argv += [part.replace('{}', value) for part in spec[key]]
+    argv += shlex.split(extra or '')
+    # only Claude Code enforces these itself; starting another tool without them would quietly drop the limit
+    if deny and tool_name != 'claude':
+        sys.exit(f'{tool_name} can\'t be started with --deny; only claude can.')
+    if deny:
+        argv += ['--settings', json.dumps({'permissions': {'deny': json.loads(deny)}})]
+    # what the agent is for, kept out of the conversation where the tool allows it
+    if about and tool_name == 'claude':
+        argv += ['--append-system-prompt', about]
+    elif about and tool_name == 'codex':
+        argv += ['-c', 'developer_instructions=' + json.dumps(about, ensure_ascii=False)]
+    elif about and not prompt:
+        prompt = f'[Fleet] {about} Nothing to do yet: say you are ready in a few words and wait.'
+    elif about and prompt[0] not in '!/':  # those are commands for the tool itself
+        prompt = f'{prompt}\n\n[Fleet] {about}'
+    if prompt:
+        argv += [*spec['prompt'], prompt]
+    return argv
+
+
+def check_name(name):
+    if not NAME_RE.match(name):
+        sys.exit(f'Bad name {name!r}: use letters, digits, . _ - (up to 40).')
+    if has_session(name):
+        sys.exit(f'A session named {name} already exists (fleet resume {name}).')
+
+
+def new(args):
+    p = argparse.ArgumentParser(prog='fleet new')
+    p.add_argument('name')
+    p.add_argument('--tool')
+    p.add_argument('--profile')
+    p.add_argument('--model', default='')
+    p.add_argument('--effort', default='')
+    p.add_argument('--about', default='', help='what the agent is for, told to it without starting any work')
+    p.add_argument('--deny', default='', help='JSON list of permission rules it may never use (claude only)')
+    p.add_argument('--detach', action='store_true')
+    p.add_argument('--resume', default='', help='continue this conversation id instead of starting fresh')
+    p.add_argument('prompt', nargs='*')
+    a = p.parse_args(args)
+    if not a.tool and not a.profile:
+        if a.detach:
+            check_name(a.name)
+            return start(a.name, os.getcwd())
+        return open_session(a.name)
+    check_name(a.name)
+    prof = {}
+    if a.profile:
+        prof = db().execute('SELECT * FROM profiles WHERE name = ?', (a.profile,)).fetchone()
+        if not prof:
+            sys.exit(f'No profile named {a.profile}.')
+    argv = launch_argv(a.tool or prof['tool'], ' '.join(a.prompt), a.model or (prof and prof['model']) or '',
+                       a.effort or (prof and prof['effort']) or '', resume=a.resume, extra=(prof and prof['args']) or '', about=a.about, deny=a.deny)
+    start(a.name, os.getcwd(), argv)
+    if a.detach:
+        return print(f'Started {a.name}.')
+    attach(a.name)
+
+
+def parse_when(text):
+    """'2026-10-24 18:30', '18:30' (today, or tomorrow if past), '+2h', '+45m', or epoch seconds → epoch seconds."""
+    import datetime
+    text = text.strip()
+    if text.isdigit():
+        return int(text)
+    m = re.fullmatch(r'\+(\d+)([mhd])', text)
+    if m:
+        return int(time.time()) + int(m.group(1)) * {'m': 60, 'h': 3600, 'd': 86400}[m.group(2)]
+    for fmt in ('%Y-%m-%d %H:%M', '%Y-%m-%dT%H:%M', '%H:%M'):
+        try:
+            t = datetime.datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+        if fmt == '%H:%M':
+            now = datetime.datetime.now()
+            t = now.replace(hour=t.hour, minute=t.minute, second=0, microsecond=0)
+            if t <= now:
+                t += datetime.timedelta(days=1)
+        return int(t.timestamp())
+    sys.exit(f"Can't read the time {text!r}: use 18:30, '2026-10-24 18:30', +2h or +45m.")
+
+
+def pause(name, until=None):
+    row = next((r for r in rows(snapshot()) if r['session'] == name), None)
+    if not row:
+        sys.exit(f'No agent running in a session named {name}.')
+    if not row['session_id']:
+        sys.exit(f"Can't pause {name}: no resumable session id found for {row['tool']}.")
+    resume_at = parse_when(until) if until else None
+    con = db()
+    with con:
+        con.execute('INSERT INTO paused (name, tool, session_id, cwd, paused_at, resume_at) VALUES (?, ?, ?, ?, ?, ?)',
+                    (name, row['tool'], row['session_id'], row['cwd'] or HOME, int(time.time()), resume_at))
+    subprocess.run(['tmux', 'kill-session', '-t', f'={name}'], capture_output=True)
+    when = f" It comes back on its own at {time.strftime('%a %H:%M', time.localtime(resume_at))} while the dashboard runs." if resume_at else ''
+    print(f'Paused {name}.{when} fleet unpause {name} brings it back now.')
+
+
+def tmux_restart():
+    """Restart the tmux server (e.g. it lost macOS permission to read ~/Desktop): pause every agent, restart, unpause."""
+    if os.environ.get('TMUX'):
+        sys.exit('Run this from a plain terminal window: it restarts tmux, which would end this session too.')
+    agents = [r for r in rows(snapshot()) if r['session'] and r['session_id']]
+    names = {r['session'] for r in agents}
+    lost = sorted(set(out('tmux', 'list-sessions', '-F', '#{session_name}').split()) - names)
+    print('Restarting tmux. These come back with the same conversation: ' + (', '.join(sorted(names)) or 'none'))
+    busy = [r['session'] for r in agents if r['task'].startswith('[busy]')]
+    if busy:
+        print('Interrupted mid-task: ' + ', '.join(busy))
+    if lost:
+        print('Closed for good (nothing to resume): ' + ', '.join(lost))
+    if input('Go ahead? [y/N] ').strip().lower() != 'y':
+        return print('Left alone.')
+    for r in agents:
+        pause(r['session'])
+    subprocess.run(['tmux', 'kill-server'], capture_output=True)
+    for r in agents:
+        unpause(r['session'], detach=True)
+
+
+def adopt(pid, name=None, force=False):
+    """Move an agent running in a plain terminal window into a protected Fleet session, same conversation."""
+    procs = snapshot()
+    row = next((r for r in rows(procs) if r['pid'] == pid), None)
+    if not row:
+        sys.exit(f'No agent with PID {pid} (see fleet).')
+    if row['session']:
+        sys.exit(f"PID {pid} is already in Fleet as {row['session']}.")
+    if not row['session_id'] or LAUNCH.get(row['tool'], {}).get('resume') is None:
+        sys.exit(f"Can't move PID {pid} into Fleet: no resumable conversation found for {row['tool']}.")
+    if row['task'].startswith('[busy]') and not force:
+        sys.exit(f'PID {pid} is in the middle of something. Wait for it to finish, or use --force (it will be interrupted).')
+    if not name:
+        title = re.sub(r'^\[[a-z]+\]\s*', '', row['task'])
+        name = re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')[:30] or f"{row['tool']}-{pid}"
+        while has_session(name):
+            name = f'{name[:34]}-{secrets.token_hex(2)}'
+    check_name(name)
+    kill_tree(procs, pid)  # the old window shows the agent exited; the conversation carries on in Fleet
+    for _ in range(50):
+        if pid not in snapshot():
+            break
+        time.sleep(0.2)
+    else:
+        sys.exit(f'PID {pid} did not stop, so it was not moved.')
+    start(name, row['cwd'] or HOME, launch_argv(row['tool'], resume=row['session_id']))
+    print(f'Moved PID {pid} into Fleet as {name}.')
+
+
+def rename(old, new_name):
+    check_name(new_name)
+    if subprocess.run(['tmux', 'rename-session', '-t', f'={old}', new_name], capture_output=True).returncode:
+        sys.exit(f'No tmux session named {old}.')
+    print(f'Renamed {old} to {new_name}.')
+
+
+def paused_list():
+    found = db().execute('SELECT * FROM paused ORDER BY paused_at DESC').fetchall()
+    for r in found:
+        when = time.strftime('%b %d %H:%M', time.localtime(r['paused_at']))
+        print(f'{r["id"]:>4}  {r["name"]:<24}{r["tool"]:<9}{when:<14}{r["cwd"]}')
+    if not found:
+        print('  (nothing paused)')
+
+
+def unpause(target, detach=False):
+    con = db()
+    row = con.execute('SELECT * FROM paused WHERE id = ? OR name = ? ORDER BY paused_at DESC LIMIT 1',
+                      (int(target) if target.isdigit() else -1, target)).fetchone()
+    if not row:
+        sys.exit(f'Nothing paused matches {target} (fleet paused).')
+    check_name(row['name'])
+    start(row['name'], row['cwd'], launch_argv(row['tool'], resume=row['session_id']))
+    with con:
+        con.execute('DELETE FROM paused WHERE id = ?', (row['id'],))
+    if detach:
+        return print(f'Resumed {row["name"]}.')
+    attach(row['name'])
+
+
+def read(args):
+    """Read-only look at what the dashboard knows (only ever GETs). Opti uses it to answer questions about agents."""
+    last = int(args.pop()) if len(args) > 1 and args[-1].isdigit() else 40
+    if args[:1] == ['chat'] and len(args) == 2:
+        agent = next((a for a in api('GET', '/api/agents') if a['name'] == args[1]), None)
+        if not agent:
+            sys.exit(f'No agent named {args[1]}.')
+        if not agent['session_id']:
+            sys.exit(f"{args[1]} has no readable conversation log; try fleet peek {args[1]}.")
+        path = f"/api/transcript?tool={agent['tool']}&id={urllib.parse.quote(agent['session_id'])}"
+    elif len(args) == 1 and args[0].startswith('/api/'):
+        path = args[0]
+    else:
+        sys.exit('fleet read chat NAME [N]  |  fleet read /api/PATH [N]')
+    try:
+        data = api('GET', path, timeout=15)
+    except urllib.error.HTTPError as e:
+        sys.exit(f'{e.code}: {e.read().decode()[:300]}')
+    except OSError:
+        sys.exit('The dashboard is not running (fleet dash install).')
+    if isinstance(data, dict) and isinstance(data.get('messages'), list):
+        for m in data['messages'][-last:]:
+            text = m['text'] if len(m['text']) < 3000 else m['text'][:3000] + ' …'
+            print(f"[tool] {text}" if m['role'] == 'tool' else f"{m['role'].upper()}: {text}\n")
+        return
+    print(json.dumps(data, indent=1)[:60_000])
+
+
+def restore(args):
+    """Put your ideas and lists back as they were in a daily backup (~/.fleet/backups). Nothing else changes."""
+    d = f'{FLEET_DIR}/backups'
+    names = sorted((f for f in os.listdir(d) if re.fullmatch(r'fleet-\d{4}-\d\d-\d\d\.db', f)), reverse=True) if os.path.isdir(d) else []
+    if not args:
+        if not names:
+            return print('No backups yet. The dashboard saves one a day in ~/.fleet/backups.')
+        for n in names:
+            b = sqlite3.connect(f'file:{d}/{n}?mode=ro', uri=True)
+            print(f'  {n[6:16]}  {b.execute("SELECT count(*) FROM ideas WHERE done = 0").fetchone()[0]} open ideas')
+        return print('fleet restore YYYY-MM-DD puts your ideas and lists back as they were that day (a copy of now is saved first).')
+    name = f'fleet-{args[0]}.db'
+    if name not in names:
+        sys.exit(f'No backup from {args[0]}. fleet restore lists them.')
+    con = db()
+    keep = f'{d}/before-restore-{time.strftime("%Y-%m-%d-%H%M%S")}.db'
+    con.execute('VACUUM INTO ?', (keep,))
+    con.execute('ATTACH ? AS b', (f'{d}/{name}',))
+    with con:
+        for table in ('lists', 'ideas'):
+            here = {r[1] for r in con.execute(f'PRAGMA main.table_info({table})')}
+            cols = ', '.join(r[1] for r in con.execute(f'PRAGMA b.table_info({table})') if r[1] in here)
+            con.execute(f'DELETE FROM main.{table}')
+            con.execute(f'INSERT INTO main.{table} ({cols}) SELECT {cols} FROM b.{table}')
+        con.execute('INSERT INTO main.lists (name, position, project_id) SELECT DISTINCT i.list, 100, i.project_id FROM main.ideas i'
+                    ' WHERE NOT EXISTS (SELECT 1 FROM main.lists l WHERE l.name = i.list AND l.project_id IS i.project_id)')
+    print(f'Ideas and lists are back as they were on {args[0]}. What you had a moment ago is saved as {keep}.')
+
+
+PRIORITIES = {'low': 1, 'medium': 2, 'high': 3}
+
+
+ORIGINS = ('Me', 'Real tester', 'Virtual tester', 'Agent')
+
+
+def idea(args):
+    lst, prio, origin = 'Brain Dump', 0, None
+    while args[:1] in (['-l'], ['-p'], ['--from']) and len(args) > 1:
+        if args[0] == '-l':
+            lst = args[1]
+        elif args[0] == '--from':  # who the note came from (ORIGINS in dashboard/web/src/areas.ts)
+            origin = {o.lower(): o for o in ORIGINS}.get(args[1].lower()) or sys.exit('fleet idea --from ' + ' | '.join(f'"{o}"' for o in ORIGINS))
+        elif args[1] in PRIORITIES:
+            prio = PRIORITIES[args[1]]
+        else:
+            sys.exit('fleet idea -p low|medium|high')
+        args = args[2:]
+    text = ' '.join(args).strip()
+    if not text:
+        sys.exit('fleet idea [-l LIST] [-p low|medium|high] [--from WHO] TEXT')
+    con = db()
+    with con:
+        pid = project_id(con)
+        ensure_list(con, lst, pid)  # a note in a list with no row never shows anywhere
+        con.execute('INSERT INTO ideas (project_id, list, text, created_at, priority, origin) VALUES (?, ?, ?, ?, ?, ?)',
+                    (pid, lst, text, int(time.time()), prio, origin))
+    print(f'Added to {lst}' + (f', from {origin.lower()}' if origin and origin != 'Me' else '') + (f', {[k for k, v in PRIORITIES.items() if v == prio][0]} priority.' if prio else '.'))
+
+
+def role(args):
+    """The Team tab from a terminal: list roles, see what one needs from you, answer it, tell it something, run it."""
+    def call(method, path, body=None):
+        try:
+            return api(method, path, body, timeout=15)
+        except urllib.error.HTTPError as e:
+            sys.exit(json.loads(e.read() or '{}').get('error') or f'error {e.code}')
+        except OSError:
+            sys.exit('The dashboard is not running (fleet dash install).')
+    when = lambda s: time.strftime('%a %b %-d %H:%M', time.localtime(s)) if s else 'not scheduled'
+    if not args:
+        rs = call('GET', '/api/roles')
+        if not rs:
+            return print('No roles yet. Add one in the dashboard: Team → New role.')
+        for r in rs:
+            waiting = ', '.join(f'{r[k]} {k if r[k] != 1 else k[:-1]}' for k in ('questions', 'tasks', 'cards') if r[k])
+            state = 'running now' if r['running'] else f'next {when(r["next_run"])}' if r['enabled'] else 'off'
+            print(f'{r["name"]:<12}{r["title"]:<20}{state:<24}{waiting or "nothing for you"}')
+        return print('\nfleet role NAME shows what it needs.')
+    name, verb, rest = args[0], args[1] if len(args) > 1 else '', args[2:]
+    p = call('GET', f'/api/roles/{urllib.parse.quote(name)}')
+    r, items = p['role'], [i for i in p['items'] if i['status'] == 'open']
+    questions = [i for i in items if i['kind'] == 'question']
+    if verb == 'answer' and len(rest) >= 2 and rest[0].isdigit():
+        n = int(rest[0])
+        if not 1 <= n <= len(questions):
+            sys.exit(f'{r["title"]} has {len(questions)} open question{"s" * (len(questions) != 1)}; fleet role {name} lists them.')
+        call('PATCH', f'/api/role-items/{questions[n - 1]["id"]}', {'answer': ' '.join(rest[1:])})
+        return print(f'Answered. {r["title"]} reads it on its next run (fleet role {name} run to run it now).')
+    if verb == 'tell' and rest:
+        call('POST', f'/api/roles/{urllib.parse.quote(name)}/messages', {'text': ' '.join(rest)})
+        return print(f'Told {r["title"]}. It reads it on its next run.')
+    if verb == 'run' and not rest:
+        call('POST', f'/api/roles/{urllib.parse.quote(name)}/run')
+        return print(f'{r["title"]} is running; you get a push when it is done.')
+    if verb:
+        sys.exit(f'fleet role {name} [answer N TEXT | tell TEXT | run]')
+    last = p['runs'][0] if p['runs'] else None
+    print(f'{r["title"]}: next run {when(r["next_run"]) if r["enabled"] else "off"}'
+          + (f', last {when(last["started_at"])} (${last["cost"] or 0:.2f}, {last["status"]})' if last else ''))
+    if last and last['brief']:
+        print(f'\n{last["brief"]}')
+    if questions:
+        print('\nQuestions for you:')
+        for n, q in enumerate(questions, 1):
+            print(f'  {n}. {q["text"]}' + (f'\n     {q["detail"]}' if q['detail'] else ''))
+    tasks = [i for i in items if i['kind'] == 'task']
+    if tasks:
+        print('\nFor you to do:')
+        for t in tasks:
+            print(f'  - {t["text"]}')
+    cards = [i for i in items if i['kind'] == 'proposal']
+    if cards:
+        print('\nOn its desk (accept or reject in the Team tab):')
+        for c in cards:
+            print(f'  - {c["text"]}')
+    board = json.loads(r.get('board') or '{}')
+    soon = sorted((d for d in board.get('deadlines', []) if d['status'] != 'done'), key=lambda d: d['due'] or '9999')
+    if soon:
+        print('\nDeadlines:')
+        for d in soon[:5]:
+            print(f'  {d["due"] or "needs a date":<12}  {d["title"]}' + (f' ({d["form"]})' if d['form'] else ''))
+    if questions:
+        print(f'\nfleet role {name} answer N TEXT answers one.')
+
+
+def checklist(args):
+    """Make (or add to) a checklist: steps from stdin, one per line. '- [x]' steps come in checked; '#' lines are headings."""
+    title = ' '.join(args).strip()[:60]
+    if not title or sys.stdin.isatty():
+        sys.exit("fleet checklist TITLE < steps.md   (one step per line; '## ' lines are headings)")
+    steps = []
+    for line in sys.stdin.read().splitlines():
+        line = line.strip()
+        heading = re.match(r'^#+\s*(.+)', line)
+        if heading:
+            steps.append(('## ' + heading.group(1), False))
+        elif line:
+            done = re.match(r'^[-*+]\s*\[[xX]\]', line) is not None
+            steps.append((re.sub(r'^(?:[-*+]\s*(?:\[[ xX]\]\s*)?|\d+[.)]\s+)', '', line), done))
+    if not steps:
+        sys.exit('No steps on stdin.')
+    con = db()
+    now = int(time.time())
+    with con:
+        pid = project_id(con)
+        ensure_list(con, title, pid, 'checklist')
+        start = con.execute('SELECT coalesce(max(position), 0) FROM ideas WHERE list = ? AND project_id IS ?', (title, pid)).fetchone()[0]
+        for n, (text, done) in enumerate(steps, 1):
+            con.execute('INSERT INTO ideas (project_id, list, text, created_at, position, done, done_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                        (pid, title, text, now, start + n, int(done), now if done else None))
+    print(f"Checklist '{title}': {sum(1 for t, _ in steps if not t.startswith('## '))} steps.")
+
+
+def hook(event):
+    """Called by Claude Code hooks. Forwards the hook JSON to the dashboard; never fails, never prints."""
+    try:
+        body = json.loads(sys.stdin.read() or '{}')
+        body.update(event=event, tmux_pane=os.environ.get('TMUX_PANE'))
+        if event == 'ask':
+            answer_from_dashboard(body)
+        else:
+            api('POST', '/api/hook', body)
+    except BaseException:
+        pass
+    sys.stdout.flush()
+    os._exit(0)
+
+
+def answer_from_dashboard(body):
+    """PermissionRequest hook for Claude's questions and plans: the dashboard shows them as a form, and what you submit
+    there answers Claude. The terminal keeps its own prompt meanwhile; whichever you answer first wins, and Claude
+    ignores this hook's reply once the terminal answered. Prints nothing (so the terminal decides) on any failure."""
+    ask_id = api('POST', '/api/ask', body)['id']
+    for _ in range(3600):  # ponytail: an hour, matching the hook's timeout in settings
+        time.sleep(1)
+        r = api('GET', f'/api/ask/{ask_id}')
+        if r.get('decision'):
+            print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PermissionRequest', 'decision': r['decision']}}))
+        if r.get('decision') or r.get('gone'):
+            return
+
+
+IDEA_COLUMNS = {'notes': "TEXT NOT NULL DEFAULT ''", 'position': 'REAL', 'done_at': 'INTEGER', 'repeat': 'TEXT',
+                'next_due': 'INTEGER', 'agent': 'TEXT', 'source': 'TEXT', 'suggestion': 'TEXT', 'suggestion_conf': 'REAL',
+                'priority': 'INTEGER NOT NULL DEFAULT 0', 'why': 'TEXT', 'area': 'TEXT', 'origin': 'TEXT'}
+NOTES_DB = f'{HOME}/Library/Group Containers/group.com.apple.notes/NoteStore.sqlite'
+CHECKLIST = 103  # Apple Notes paragraph style for a checklist line
+
+
+def pb_fields(buf):
+    """Minimal protobuf reader: yields (field number, value) with varints as int and length-delimited as bytes."""
+    i = 0
+
+    def varint():
+        nonlocal i
+        shift = result = 0
+        while True:
+            b = buf[i]
+            i += 1
+            result |= (b & 0x7F) << shift
+            if b < 0x80:
+                return result
+            shift += 7
+    while i < len(buf):
+        key = varint()
+        num, wire = key >> 3, key & 7
+        if wire == 0:
+            yield num, varint()
+        elif wire == 2:
+            n = varint()
+            yield num, buf[i:i + n]
+            i += n
+        elif wire in (1, 5):
+            i += 8 if wire == 1 else 4
+        else:
+            raise ValueError(f'unsupported protobuf wire type {wire}')
+
+
+def pb_first(buf, num):
+    return next((v for n, v in pb_fields(buf) if n == num), None)
+
+
+def note_lines(data):
+    """Lines of one note from ZICNOTEDATA.ZDATA (gzipped NoteStoreProto) as (text, is_checklist, done).
+    Layout (per apple_cloud_notes_parser): proto.2 document → .3 note → .2 text, .5 attribute runs; a run is
+    .1 length in UTF-16 units and .2 paragraph style, whose .1 is the style type and .5.2 the checklist done flag."""
+    import gzip
+    note = pb_first(pb_first(gzip.decompress(data), 2), 3)
+    text = pb_first(note, 2).decode('utf-8')
+    units = text.encode('utf-16-le')
+    lines, cur, style, pos = [], '', (False, False), 0
+    for num, run in pb_fields(note):
+        if num != 5:
+            continue
+        length = pb_first(run, 1) or 0
+        para = pb_first(run, 2)
+        kind = pb_first(para, 1) if para else None
+        check = pb_first(para, 5) if para else None
+        run_style = (kind == CHECKLIST, bool(check and pb_first(check, 2)))
+        for ch in units[pos * 2:(pos + length) * 2].decode('utf-16-le'):
+            if ch == '\n':
+                lines.append((cur, *(run_style if run_style[0] else style)))
+                cur, style = '', (False, False)
+            else:
+                cur += ch
+                style = run_style if run_style[0] else style
+        pos += length
+    if cur:
+        lines.append((cur, *style))
+    return lines
+
+
+def notes_list_name(title):
+    """'000 Brain Dump:' → 'Brain Dump', '001 PRIORITY:' → 'Priority', '002 General Code:' → 'General Code'."""
+    name = re.sub(r'^\d+\s*', '', title).strip().rstrip(':').strip()
+    return 'Priority' if name.lower() == 'priority' else name
+
+
+def import_notes(args):
+    """Copy Apple Notes checklists into Ideas: one list per note, checked items land in that list's Done."""
+    dry = '--dry-run' in args
+    pattern = re.compile(next((a.split('=', 1)[1] for a in args if a.startswith('--match=')), r'^\d{3}\b'))
+    try:
+        src = sqlite3.connect(f'file:{NOTES_DB}?mode=ro', uri=True)
+        rows = src.execute(
+            'SELECT o.ZTITLE1, o.ZIDENTIFIER, d.ZDATA FROM ZICCLOUDSYNCINGOBJECT o JOIN ZICNOTEDATA d ON d.ZNOTE = o.Z_PK'
+            ' WHERE o.ZTITLE1 IS NOT NULL AND coalesce(o.ZMARKEDFORDELETION, 0) = 0 AND d.ZDATA IS NOT NULL').fetchall()
+    except sqlite3.Error as e:
+        sys.exit("Can't read Apple Notes (" + str(e) + ').\nmacOS only lets apps with Full Disk Access read it: System Settings → '
+                 'Privacy & Security → Full Disk Access → turn on the terminal app you run this from, then run it again.')
+    picked = sorted((r for r in rows if pattern.search(r[0])), key=lambda r: r[0])
+    con = None if dry else db()
+    total = {'open': 0, 'done': 0, 'skipped': 0}
+    for pos, (title, ident, data) in enumerate(picked):
+        name = notes_list_name(title)
+        try:
+            lines = note_lines(data)
+        except Exception as e:  # an unexpected note format shouldn't stop the rest
+            print(f'  {title}: could not read ({e})')
+            continue
+        items = [(t.strip(), chk, done) for t, chk, done in lines[1:] if t.strip()]  # line 0 is the title
+        opened = sum(1 for _, _, d in items if not d)
+        print(f'  {name:<28} {opened:>4} open  {len(items) - opened:>4} done')
+        total['open'] += opened
+        total['done'] += len(items) - opened
+        if dry:
+            continue
+        with con:
+            pid = project_id(con)
+            if name != 'Brain Dump':
+                ensure_list(con, name, pid, pos=pos)
+            for i, (text, _, done) in enumerate(items):
+                source = f'notes:{ident}:{i}:{text[:40]}'
+                if con.execute('SELECT 1 FROM ideas WHERE source = ?', (source,)).fetchone():
+                    total['skipped'] += 1
+                    continue
+                now = int(time.time())
+                con.execute('INSERT INTO ideas (project_id, list, text, created_at, position, source, done, done_at, notes)'
+                            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, '')", (pid, name, text, now, i + 1, source, int(done), now if done else None))
+    verb = 'Would import' if dry else 'Imported'
+    print(f"{verb} {total['open']} open and {total['done']} done items from {len(picked)} notes"
+          + (f" ({total['skipped']} already imported)" if total['skipped'] else '') + '. Apple Notes was not changed.')
+
+
+HOOK_EVENTS = {'UserPromptSubmit': 'working', 'PreToolUse': 'working', 'Notification': 'notify',
+               'Stop': 'done', 'SessionEnd': 'end', 'PermissionRequest': 'ask'}
+
+
+def is_fleet_hook(h):
+    return re.search(r'fleet["\']? hook ', h.get('command', '')) is not None
+
+
+def hooks(action, path=None):
+    path = path or CLAUDE_SETTINGS
+    try:
+        with open(path) as f:
+            settings = json.load(f)
+    except FileNotFoundError:
+        settings = {}
+    groups = settings.setdefault('hooks', {})
+    changed = 0
+    for ev, arg in HOOK_EVENTS.items():
+        lst = groups.setdefault(ev, [])
+        mine = [g for g in lst if any(is_fleet_hook(h) for h in g.get('hooks', []))]
+        if action == 'install' and not mine:
+            h = {'type': 'command', 'command': f'{shlex.quote(FLEET)} hook {arg}', 'timeout': 5, 'async': True}
+            if arg == 'ask':  # waits for your answer in the dashboard, so Claude has to wait for it
+                h['timeout'], h['async'] = 3600, False
+            lst.append({'matcher': 'AskUserQuestion|ExitPlanMode', 'hooks': [h]} if arg == 'ask' else {'hooks': [h]})
+            changed += 1
+        if action == 'uninstall' and mine:
+            for g in mine:
+                g['hooks'] = [h for h in g['hooks'] if not is_fleet_hook(h)]
+            lst[:] = [g for g in lst if g.get('hooks')]
+            changed += 1
+        if not lst:
+            del groups[ev]
+    if not groups:
+        del settings['hooks']
+    if changed:
+        if os.path.exists(path):
+            shutil.copy2(path, path + '.fleet-bak')
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + '.tmp', 'w') as f:
+            json.dump(settings, f, indent=2)
+            f.write('\n')
+        os.replace(path + '.tmp', path)
+    verb = 'Installed' if action == 'install' else 'Removed'
+    print(f'{verb} {changed} Claude Code hook(s) in {path}.' if changed else 'Nothing to change.')
+
+
+def memory():
+    """Print Opti's memory file: standing facts and preferences, for any agent that wants to know how the owner likes things."""
+    try:
+        print(api('GET', '/api/opti/memory').get('text', ''), end='')
+    except Exception as e:
+        sys.exit(f'The dashboard is not answering ({e}). Is it installed? fleet dash install')
+
+
+def remember(args):
+    """fleet remember TEXT… [--section NAME]"""
+    section = ''
+    if '--section' in args:
+        i = args.index('--section')
+        section = args[i + 1] if i + 1 < len(args) else ''
+        args = args[:i] + args[i + 2:]
+    text = ' '.join(args).strip()
+    if not text:
+        sys.exit('fleet remember TEXT [--section NAME]   (sections: your name, Company, Preferences, Projects, Notes)')
+    try:
+        api('POST', '/api/opti/remember', {'text': text, 'section': section})
+    except urllib.error.HTTPError as e:
+        sys.exit(json.loads(e.read() or '{}').get('error') or f'error {e.code}')
+    except Exception as e:
+        sys.exit(f'The dashboard is not answering ({e}). Is it installed? fleet dash install')
+    print(f'Remembered{f" ({section})" if section else ""}.')
+
+
+def ask(text):
+    """Ask the dashboard's Opti from a terminal or another assistant (Atticus, Siri via Shortcuts)."""
+    try:
+        r = api('POST', '/api/opti', {'text': text}, timeout=150)
+    except Exception as e:
+        sys.exit(f'The dashboard is not answering ({e}). Is it installed? fleet dash install')
+    print(r.get('say', ''))
+    for d in r.get('done') or []:
+        print(f'  · {d}')
+
+
+def dash():
+    cfg = config()
+    url = f'http://127.0.0.1:{cfg["port"]}/?key={cfg["key"]}'
+    if shutil.which('open'):
+        subprocess.run(['open', url])
+    else:
+        print(url)
+
+
+LABEL = 'com.wgrazz.fleet-dashboard'
+PLIST = f'{HOME}/Library/LaunchAgents/{LABEL}.plist'
+
+
+def tailscale():
+    app = '/Applications/Tailscale.app/Contents/MacOS/Tailscale'
+    return shutil.which('tailscale') or (app if os.path.exists(app) else None)
+
+
+def dash_install(local=False):
+    """Run the dashboard server at login (launchd) and publish it to your tailnet over HTTPS (tailscale serve)."""
+    import plistlib
+    dash_dir = os.path.join(os.path.dirname(FLEET), 'dashboard')
+    node = shutil.which('node') or sys.exit('The dashboard needs Node.js 24+ (brew install node).')
+    if not os.path.isdir(f'{dash_dir}/node_modules'):
+        subprocess.run(['npm', 'ci'], cwd=dash_dir, check=True)
+    if not os.path.exists(f'{dash_dir}/dist/index.html'):
+        subprocess.run(['npm', 'run', 'build'], cwd=dash_dir, check=True)
+    cfg = config()
+    if not cfg.get('cwd'):  # where dashboard-started agents run unless you pick a folder: here
+        cfg['cwd'] = os.getcwd()
+        with open(f'{FLEET_DIR}/config.json', 'w') as f:
+            json.dump(cfg, f)
+        print(f'Agents started from the dashboard will run in {cfg["cwd"]} (change "cwd" in {FLEET_DIR}/config.json).')
+    env = {'PATH': f'{os.path.dirname(node)}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:{HOME}/.local/bin'}
+    if 'FLEET_DIR' in os.environ:
+        env['FLEET_DIR'] = FLEET_DIR
+    os.makedirs(os.path.dirname(PLIST), exist_ok=True)
+    with open(PLIST, 'wb') as f:
+        plistlib.dump({'Label': LABEL, 'ProgramArguments': [node, f'{dash_dir}/server/index.ts'], 'WorkingDirectory': dash_dir,
+                       'RunAtLoad': True, 'KeepAlive': True, 'EnvironmentVariables': env,
+                       'StandardOutPath': f'{FLEET_DIR}/server.log', 'StandardErrorPath': f'{FLEET_DIR}/server.log'}, f)
+    domain = f'gui/{os.getuid()}'
+    subprocess.run(['launchctl', 'bootout', f'{domain}/{LABEL}'], capture_output=True)  # restart if already loaded
+    subprocess.run(['launchctl', 'bootstrap', domain, PLIST], check=True)
+    print(f'Dashboard running at login: http://127.0.0.1:{cfg["port"]}/?key={cfg["key"]}')
+    ts = None if local else tailscale()
+    if not ts:
+        return print('Not published to Tailscale (--local, or Tailscale not found).' if local or not tailscale() else '')
+    current = json.loads(out(ts, 'serve', 'status', '--json') or '{}')
+    if current and f'127.0.0.1:{cfg["port"]}' not in json.dumps(current):
+        return print('Tailscale serve already has another config, so it was left alone.\n'
+                     f'Publish the dashboard yourself, e.g.: tailscale serve --bg --https=8443 {cfg["port"]}')
+    if subprocess.run([ts, 'serve', '--bg', str(cfg['port'])]).returncode:
+        return print('tailscale serve failed. If it mentions HTTPS, enable HTTPS certificates in the Tailscale admin '
+                     'console (DNS page), then run fleet dash install again.')
+    host = json.loads(out(ts, 'status', '--json'))['Self']['DNSName'].rstrip('.')
+    print(f'On your phone (Safari → Share → Add to Home Screen): https://{host}/?key={cfg["key"]}')
+
+
+def dash_update():
+    """After code changes: reinstall packages if the lockfile changed, rebuild the page, restart the server."""
+    dash_dir = os.path.join(os.path.dirname(FLEET), 'dashboard')
+    lock, installed = f'{dash_dir}/package-lock.json', f'{dash_dir}/node_modules/.package-lock.json'
+    if not os.path.exists(installed) or os.path.getmtime(lock) > os.path.getmtime(installed):
+        subprocess.run(['npm', 'ci'], cwd=dash_dir, check=True)
+    subprocess.run(['npm', 'run', 'build', '--silent'], cwd=dash_dir, check=True, stdout=subprocess.DEVNULL)
+    # a restart cuts off whatever Opti is answering, so let her finish (10 minutes at most)
+    for i in range(300):
+        try:
+            if not api('GET', '/api/opti/status').get('working'):
+                break
+        except Exception:  # not running, or too stuck to ask: restarting is the point
+            break
+        if i == 0:
+            print('Opti is answering something; restarting when she is done.', flush=True)
+        time.sleep(2)
+    if subprocess.run(['launchctl', 'kickstart', '-k', f'gui/{os.getuid()}/{LABEL}'], capture_output=True).returncode:
+        sys.exit('Page rebuilt, but the dashboard server is not installed (fleet dash install).')
+    print('Updated and restarted. On your phone, swipe Fleet away and reopen it.')
+
+
+def dash_app():
+    """Open the dashboard in Safari so it can be added to the Dock as its own app (File → Add to Dock)."""
+    cfg = config()
+    host = ts_host()
+    url = f'https://{host}/?key={cfg["key"]}' if host else f'http://127.0.0.1:{cfg["port"]}/?key={cfg["key"]}'
+    if shutil.which('open'):
+        subprocess.run(['open', '-a', 'Safari', url])
+    print('In Safari: File → Add to Dock. Fleet then opens as its own app with notifications, like on your phone.')
+
+
+# ---------- fleet mac: what Opti can do on this Mac ----------
+# Reads (Opti runs these itself): music now, calendar, reminders, apps, screen. Writes go through the dashboard,
+# which asks you first for events, reminders and email drafts. First use of each asks macOS permission on the Mac.
+
+KIT = f'{FLEET_DIR}/bin/fleetkit'
+INBOX = 'Fleet Inbox'  # the Reminders list "Save to Fleet" fills on the phone; the dashboard empties it into Fleet
+# Opti runs lookups mid-conversation: an unanswered permission prompt shouldn't hold it for 20 s
+PROMPT_WAIT = 4 if os.environ.get('FLEET_NO_WAIT') else 20
+
+
+def osa(script, timeout=None):
+    try:
+        r = subprocess.run(['osascript', '-e', script], capture_output=True, text=True, timeout=timeout or PROMPT_WAIT)
+    except subprocess.TimeoutExpired:
+        sys.exit('macOS is waiting for permission: check your Mac for an "allow access" prompt.')
+    if r.returncode:
+        err = r.stderr.strip()
+        if 'Not authorized' in err or '-1743' in err:
+            sys.exit('No permission yet: System Settings → Privacy & Security → Automation, allow Fleet to control that app.')
+        sys.exit(err or 'osascript failed')
+    return r.stdout.strip()
+
+
+def kit(*args, timeout=None):
+    if not os.path.exists(KIT):
+        mac_setup(quiet=True)
+    try:
+        r = subprocess.run([KIT, *args], capture_output=True, text=True, timeout=timeout or PROMPT_WAIT + 2)
+    except subprocess.TimeoutExpired:
+        sys.exit('macOS is waiting for permission: check your Mac for a Calendars or Reminders prompt.')
+    data = json.loads(r.stdout or '{}')
+    if isinstance(data, dict) and data.get('error'):
+        sys.exit(data['error'])
+    return data
+
+
+def when_range(word):
+    import datetime
+    today = datetime.date.today()
+    if word in ('', 'today'):
+        a, b = today, today + datetime.timedelta(days=1)
+    elif word == 'tomorrow':
+        a, b = today + datetime.timedelta(days=1), today + datetime.timedelta(days=2)
+    elif word == 'week':
+        a, b = today, today + datetime.timedelta(days=7)
+    else:
+        try:
+            a = datetime.date.fromisoformat(word)
+        except ValueError:
+            sys.exit(f"Use today, tomorrow, week or a date like 2026-10-30 (not {word!r}).")
+        b = a + datetime.timedelta(days=1)
+    return a.isoformat(), b.isoformat()
+
+
+def fmt_time(isotime):
+    import datetime
+    if not isotime:
+        return ''
+    t = datetime.datetime.fromisoformat(isotime.replace('Z', '+00:00')).astimezone()
+    return t.strftime('%a %-d %b %-I:%M %p')
+
+
+def mac(args):
+    p = argparse.ArgumentParser(prog='fleet mac')
+    sub = p.add_subparsers(dest='cmd', required=True)
+    m = sub.add_parser('music'); m.add_argument('action', choices=['now', 'play', 'pause', 'toggle', 'next', 'previous', 'volume', 'search']); m.add_argument('value', nargs='*')
+    c = sub.add_parser('calendar'); c.add_argument('when', nargs='?', default='today')
+    e = sub.add_parser('event'); e.add_argument('title'); e.add_argument('--at', required=True); e.add_argument('--minutes', type=int, default=30); e.add_argument('--calendar', default=''); e.add_argument('--notes', default='')
+    r = sub.add_parser('reminders'); r.add_argument('list', nargs='?', default='')
+    ib = sub.add_parser('inbox'); ib.add_argument('--done', nargs='+', default=[])
+    rm = sub.add_parser('remind'); rm.add_argument('title'); rm.add_argument('--due', default=''); rm.add_argument('--list', default=''); rm.add_argument('--notes', default='')
+    d = sub.add_parser('draft'); d.add_argument('--to', default=''); d.add_argument('--subject', default=''); d.add_argument('--body', default='')
+    sub.add_parser('apps')
+    o = sub.add_parser('open'); o.add_argument('app')
+    w = sub.add_parser('window'); w.add_argument('where', choices=['left', 'right', 'full', 'center']); w.add_argument('app', nargs='?', default='')
+    sub.add_parser('screen')
+    sub.add_parser('setup')
+    ap = sub.add_parser('app'); ap.add_argument('action', choices=['install', 'uninstall'])
+    hk = sub.add_parser('hotkey'); hk.add_argument('action', nargs='?')
+    a = p.parse_args(args)
+
+    if a.cmd == 'setup':
+        return mac_setup()
+    if a.cmd == 'app':
+        return mac_app(a.action)
+    if a.cmd == 'hotkey':
+        sys.exit('fleet mac hotkey is now fleet mac app install (Opti.app: hold ⌃⌥Space to talk, tap for a conversation).')
+    if a.cmd == 'music':
+        v = ' '.join(a.value)
+        if a.action == 'now':
+            # one-line `tell … to if … then … else` is an AppleScript syntax error
+            return print(osa('tell application "Spotify"\nif player state is stopped then return "Nothing is playing."\nreturn (player state as string) & ": " & (name of current track) & " by " & (artist of current track) & " (" & (album of current track) & ")"\nend tell'))
+        if a.action == 'search':
+            subprocess.run(['open', f'spotify:search:{urllib.parse.quote(v)}'])
+            return print(f'Opened Spotify search for {v}.')
+        if a.action == 'volume':
+            osa(f'tell application "Spotify" to set sound volume to {max(0, min(100, int(v or 50)))}')
+            return print(f'Spotify volume {v}.')
+        if a.action == 'play' and v.startswith('spotify:'):
+            osa(f'tell application "Spotify" to play track "{v}"')
+            return print('Playing.')
+        verb = {'play': 'play', 'pause': 'pause', 'toggle': 'playpause', 'next': 'next track', 'previous': 'previous track'}[a.action]
+        osa(f'tell application "Spotify" to {verb}')
+        return print({'play': 'Playing.', 'pause': 'Paused.', 'toggle': 'Toggled.', 'next': 'Skipped.', 'previous': 'Back one.'}[a.action])
+    if a.cmd == 'calendar':
+        start, end = when_range(a.when)
+        events = kit('events', start, end)
+        if not events:
+            return print(f'Nothing on the calendar ({a.when}).')
+        for ev in events:
+            t = 'all day' if ev['all_day'] else fmt_time(ev['start'])
+            print(f"{t} · {ev['title']}{' @ ' + ev['location'] if ev['location'] else ''} [{ev['calendar']}]")
+        return
+    if a.cmd == 'event':
+        r = kit('add-event', a.title, a.at.replace(' ', 'T'), str(a.minutes), a.calendar, a.notes)
+        return print(f"Added “{a.title}” to {r['calendar']} at {fmt_time(r['start'])}.")
+    if a.cmd == 'reminders':
+        items = kit('reminders', *( [a.list] if a.list else []))
+        if not items:
+            return print('No open reminders.')
+        for it in items:
+            print(f"{it['title']}{' (due ' + fmt_time(it['due']) + ')' if it['due'] else ''} [{it['list']}]")
+        return
+    if a.cmd == 'inbox':  # JSON for the dashboard: what's waiting in the inbox list, or --done IDS to clear them
+        return print(json.dumps(kit('remove-reminders', *a.done) if a.done else kit('inbox', INBOX)))
+    if a.cmd == 'remind':
+        r = kit('add-reminder', a.title, a.due.replace(' ', 'T'), a.list, a.notes)
+        return print(f"Reminder added to {r['list']}: {a.title}.")
+    if a.cmd == 'draft':
+        q = lambda t: t.replace('\\', '\\\\').replace('"', '\\"')
+        to = f'make new to recipient at end of to recipients with properties {{address:"{q(a.to)}"}}' if a.to else ''
+        osa(f'tell application "Mail"\nset m to make new outgoing message with properties {{subject:"{q(a.subject)}", content:"{q(a.body)}", visible:false}}\ntell m\n{to}\nend tell\nsave m\nend tell')
+        return print(f'Draft saved in Mail{" to " + a.to if a.to else ""}: “{a.subject}”. Nothing was sent.')
+    if a.cmd == 'apps':
+        front = osa('tell application "System Events" to return name of first process whose frontmost is true')
+        names = osa('tell application "System Events" to return name of every process whose background only is false')
+        return print(f'In front: {front}\nOpen apps: {names}')
+    if a.cmd == 'open':
+        r = subprocess.run(['open', '-a', a.app], capture_output=True, text=True)
+        return print(f'Opened {a.app}.' if not r.returncode else f"Couldn't find an app called {a.app}.")
+    if a.cmd == 'window':
+        target = f'process "{a.app}"' if a.app else 'first process whose frontmost is true'
+        box = {'left': '{0, 25}, {w / 2, h - 25}', 'right': '{w / 2, 25}, {w / 2, h - 25}', 'full': '{0, 25}, {w, h - 25}', 'center': '{w / 6, 60}, {w * 2 / 3, h - 120}'}[a.where]
+        pos, size = box.split('}, {')
+        osa(f'tell application "Finder" to set b to bounds of window of desktop\nset w to item 3 of b\nset h to item 4 of b\n'
+            f'tell application "System Events" to tell {target}\nset position of window 1 to {pos}}}\nset size of window 1 to {{{size}\nend tell')
+        return print(f'Moved the {a.app or "front"} window {a.where}.')
+    if a.cmd == 'screen':
+        path = f'{FLEET_DIR}/screens/latest.jpg'
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        r = subprocess.run(['screencapture', '-x', '-t', 'jpg', path], capture_output=True, text=True)
+        if r.returncode or not os.path.exists(path):
+            sys.exit('Could not capture the screen: allow Screen Recording in System Settings → Privacy & Security for the app running Fleet (the dashboard runs as node, from your terminal it is the terminal app).')
+        subprocess.run(['sips', '-Z', '1600', path], capture_output=True)
+        return print(f'Screenshot saved: {path} (read it to see the screen)')
+
+
+APP_LABEL = 'com.wgrazz.opti'
+APP = f'{HOME}/Applications/Opti.app'
+OLD_HOTKEY = 'com.wgrazz.fleet-hotkey'
+
+
+def mac_app(action):
+    """Opti.app: hold ⌃⌥Space to talk, tap for a conversation, Opti in the menu bar. Replaces the old hotkey helper."""
+    import plistlib
+    domain = f'gui/{os.getuid()}'
+    plist = f'{HOME}/Library/LaunchAgents/{APP_LABEL}.plist'
+    subprocess.run(['launchctl', 'bootout', f'{domain}/{APP_LABEL}'], capture_output=True)
+    # the hotkey helper this app replaces, if it's still installed
+    subprocess.run(['launchctl', 'bootout', f'{domain}/{OLD_HOTKEY}'], capture_output=True)
+    for f in (f'{HOME}/Library/LaunchAgents/{OLD_HOTKEY}.plist', f'{FLEET_DIR}/bin/fleet-hotkey'):
+        if os.path.exists(f):
+            os.remove(f)
+    if action == 'uninstall':
+        shutil.rmtree(APP, ignore_errors=True)
+        if os.path.exists(plist):
+            os.remove(plist)
+        return print('Opti.app removed.')
+    src = os.path.join(os.path.dirname(FLEET), 'dashboard', 'mac', 'opti')
+    files = [os.path.join(src, f) for f in sorted(os.listdir(src)) if f.endswith('.swift') and f != 'check.swift']
+    os.makedirs(f'{APP}/Contents/MacOS', exist_ok=True)
+    r = subprocess.run(['swiftc', '-O', '-o', f'{APP}/Contents/MacOS/Opti', *files], capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(f'Could not build Opti.app (needs Xcode command line tools): {r.stderr.strip()[:400]}')
+    shutil.copy(os.path.join(src, 'Info.plist'), f'{APP}/Contents/Info.plist')
+    # ad hoc signature: macOS remembers the Microphone and Speech permissions per signed bundle
+    subprocess.run(['codesign', '--force', '--sign', '-', APP], check=True, capture_output=True)
+    host = ts_host()  # the menu's Open Fleet links: the tailnet name when there is one, as the phone uses
+    url = f'https://{host}/' if host else f'http://127.0.0.1:{config()["port"]}/'
+    with open(plist, 'wb') as f:
+        # KeepAlive only on a crash: Quit stays quit
+        plistlib.dump({'Label': APP_LABEL, 'ProgramArguments': [f'{APP}/Contents/MacOS/Opti', url], 'RunAtLoad': True,
+                       'KeepAlive': {'SuccessfulExit': False},
+                       'StandardErrorPath': f'{FLEET_DIR}/opti-app.log'}, f)
+    subprocess.run(['launchctl', 'bootstrap', domain, plist], check=True)
+    print('⌃⌥Space: hold to talk to Opti, tap for a conversation. Opti is in your menu bar (allow Microphone and Speech Recognition when asked).')
+
+
+FLEET_APP = f'{HOME}/Applications/Fleet.app'
+APP_BUILD = f'{HOME}/Library/Caches/fleet-app-build'  # outside ~/Desktop: macOS gates file reads there per app
+
+
+def app_ship(mac_only=False):
+    """Build the native app (app/): install the Mac one to ~/Applications, upload the iPhone one to TestFlight.
+    The upload needs an App Store Connect API key in ~/.fleet/asc/: AuthKey_<KEYID>.p8 and key.json {"key_id", "issuer_id"}."""
+    import glob, plistlib
+    src = os.path.join(os.path.dirname(FLEET), 'app')
+    if not shutil.which('xcodegen'):
+        sys.exit('fleet app ship needs xcodegen: brew install xcodegen')
+    run = lambda *cmd: subprocess.run(cmd, cwd=src, capture_output=True, text=True)
+    def must(r, what):
+        if r.returncode:
+            errors = [l for l in (r.stdout + r.stderr).splitlines() if 'error:' in l and 'CoreSimulator' not in l]
+            sys.exit(f'{what} failed:\n' + '\n'.join(errors[:15] or (r.stdout + r.stderr).splitlines()[-15:]))
+    must(run('xcodegen', 'generate'), 'xcodegen')
+    # the commit count, or one past the last upload when nothing was committed since (the 75-day re-upload): Apple
+    # refuses a build number it has seen
+    shipped_file = f'{FLEET_DIR}/app-shipped.json'
+    try:
+        last = json.load(open(shipped_file)).get('build', 0)
+    except (OSError, ValueError):
+        last = 0
+    build = out('git', '-C', src, 'rev-list', '--count', 'HEAD').strip()
+    if not mac_only:
+        build = str(max(int(build), last + 1))
+    base = ['xcodebuild', '-derivedDataPath', APP_BUILD, '-skipPackagePluginValidation', '-configuration', 'Release', f'CURRENT_PROJECT_VERSION={build}']
+    # ad hoc signature, like Opti.app: this Mac only
+    must(run(*base, '-scheme', 'Fleet-Mac', '-destination', 'platform=macOS', 'CODE_SIGN_IDENTITY=-', 'build'), 'The Mac build')
+    subprocess.run(['pkill', '-x', 'Fleet'], capture_output=True)
+    for _ in range(50):  # until it has gone: opened sooner, macOS brought back the copy that was running, even a stale one elsewhere
+        if subprocess.run(['pgrep', '-x', 'Fleet'], capture_output=True).returncode:
+            break
+        time.sleep(0.1)
+    shutil.rmtree(FLEET_APP, ignore_errors=True)
+    os.makedirs(os.path.dirname(FLEET_APP), exist_ok=True)
+    shutil.copytree(f'{APP_BUILD}/Build/Products/Release/Fleet.app', FLEET_APP, symlinks=True)
+    subprocess.run(['open', FLEET_APP])
+    print(f'Fleet.app build {build} installed in ~/Applications and opened.')
+    if mac_only:
+        return
+    asc = f'{FLEET_DIR}/asc'
+    keys = glob.glob(f'{asc}/AuthKey_*.p8')
+    try:
+        meta = json.load(open(f'{asc}/key.json'))
+    except (OSError, ValueError):
+        meta = {}
+    if len(keys) != 1 or not meta.get('issuer_id'):
+        sys.exit('The iPhone build was not uploaded: TestFlight needs an App Store Connect API key.\n'
+                 'App Store Connect → Users and Access → Integrations → App Store Connect API → generate a key (App Manager), download it,\n'
+                 f'put AuthKey_<KEYID>.p8 in {asc}/ and write {asc}/key.json as {{"issuer_id": "<Issuer ID from that page>"}}. Then run fleet app ship again.')
+    key_id = meta.get('key_id') or os.path.basename(keys[0])[len('AuthKey_'):-len('.p8')]
+    auth = ['-allowProvisioningUpdates', '-authenticationKeyPath', keys[0], '-authenticationKeyID', key_id, '-authenticationKeyIssuerID', meta['issuer_id']]
+    archive = f'{APP_BUILD}/Fleet.xcarchive'
+    shutil.rmtree(archive, ignore_errors=True)
+    shutil.rmtree(f'{APP_BUILD}/export', ignore_errors=True)
+    # Signed by Apple's cloud at export, not from this Mac's keychain: codesign can't reach the keychain's private key from
+    # an agent's session (errSecInternalComponent). So the archive is built unsigned, given its entitlements with a local
+    # ad hoc signature (export reads them from there), and export swaps in the real distribution signature.
+    must(run(*base, '-scheme', 'Fleet-iOS', '-destination', 'generic/platform=iOS', '-archivePath', archive, 'CODE_SIGNING_ALLOWED=NO', 'archive'), 'The iPhone archive')
+    team, ent = '8P2Q8PGRM9', f'{APP_BUILD}/dist.entitlements'
+    with open(ent, 'wb') as f:
+        plistlib.dump({'application-identifier': f'{team}.org.optimaldata.fleet', 'com.apple.developer.team-identifier': team,
+                       'aps-environment': 'production', 'get-task-allow': False}, f)
+    app = f'{archive}/Products/Applications/Fleet.app'
+    # extensions first (inside out): each gets its own id, and the app's keychain group so it can read the saved pairing
+    # the Watch app is signed the same way, without the keychain group: it has no key, it asks the iPhone
+    # and its complications, when it has them, share one more group with it: that is how they read the list the Watch app saved
+    complications = glob.glob(f'{app}/Watch/*.app/PlugIns/*.appex')
+    for appex in complications + sorted(glob.glob(f'{app}/PlugIns/*.appex') + glob.glob(f'{app}/Watch/*.app')):
+        bundle = plistlib.load(open(f'{appex}/Info.plist', 'rb'))['CFBundleIdentifier']
+        group = f'{team}.org.optimaldata.fleet.watch' if '/Watch/' in appex else f'{team}.org.optimaldata.fleet'
+        with open(f'{ent}.ext', 'wb') as f:
+            plistlib.dump({'application-identifier': f'{team}.{bundle}', 'com.apple.developer.team-identifier': team, 'get-task-allow': False,
+                           **({'keychain-access-groups': [group]} if appex.endswith('.appex') or complications else {})}, f)
+        must(run('codesign', '--force', '--sign', '-', '--entitlements', f'{ent}.ext', '--generate-entitlement-der', appex), 'Adding entitlements')
+    must(run('codesign', '--force', '--sign', '-', '--entitlements', ent, '--generate-entitlement-der', app), 'Adding entitlements')
+    options = f'{APP_BUILD}/export.plist'
+    with open(options, 'wb') as f:
+        plistlib.dump({'method': 'app-store-connect', 'destination': 'upload', 'teamID': team, 'signingStyle': 'automatic', 'manageAppVersionAndBuildNumber': False}, f)
+    r = run('xcodebuild', '-exportArchive', '-archivePath', archive, '-exportOptionsPlist', options, '-exportPath', f'{APP_BUILD}/export', *auth)
+    if r.returncode or 'EXPORT SUCCEEDED' not in r.stdout + r.stderr:
+        lines = [l for l in (r.stdout + r.stderr).splitlines() if 'CoreSimulator' not in l and l.strip()]
+        sys.exit('The TestFlight upload failed:\n' + '\n'.join([l for l in lines if 'rror' in l][:15] or lines[-15:]))
+    with open(shipped_file, 'w') as f:  # the dashboard re-uploads when this is 75 days old: TestFlight builds expire at 90
+        json.dump({'build': int(build), 'at': int(time.time())}, f)
+    print(f'Fleet build {build} uploaded. It shows in TestFlight on the phone after Apple finishes processing (a few minutes).')
+
+
+def ts_host():
+    """This Mac's name on your tailnet (what the phone uses), or '' without Tailscale."""
+    ts = tailscale()
+    try:
+        return json.loads(out(ts, 'status', '--json')).get('Self', {}).get('DNSName', '').rstrip('.') if ts else ''
+    except ValueError:  # the app's CLI can't reach its GUI (e.g. from launchd)
+        return ''
+
+
+def siri_shortcut(path, host=''):
+    """A signed "Opti" shortcut for the iPhone: pause music, dictate, ask Opti, play the answer in Opti's voice, listen
+    again. It ends, and plays the music again, when Opti signs off (you said bye, that's all, go away…), when you say
+    nothing, or after 100 turns as a backstop.
+    ponytail: Shortcuts can't tell whether music was playing, so it always resumes; nothing playing before means it starts the last song.
+    It holds your access key, so it's made on demand and never saved in the repo."""
+    import uuid
+    host = host or ts_host()
+    if not host:
+        sys.exit('Siri needs the dashboard on your tailnet: install Tailscale, then fleet dash install.')
+    said, answer, voice, loop, done = (str(uuid.uuid4()).upper() for _ in range(5))
+    output = lambda uid, name: sc_token({'Type': 'ActionOutput', 'OutputUUID': uid, 'OutputName': name})
+    text, fields, step, key = sc_text, sc_fields, sc_step, sc_fields(('X-Fleet-Key', sc_text(config()['key'])))
+    sign_shortcut(path, {
+        'WFWorkflowActions': [
+            step('pausemusic', WFPlayPauseBehavior='Pause'),  # so the mic can hear you
+            step('repeat.count', GroupingIdentifier=loop, WFControlFlowMode=0, WFRepeatCount=100),
+            step('dictatetext', UUID=said, WFDictateTextStopListening='After Pause'),
+            # /api/jarvis/say (same route as /api/opti/say, kept: the shortcut is already on phones) answers in plain text, so nothing has to pick the reply apart (every link named, none implied)
+            step('downloadurl', UUID=answer, WFURL=f'https://{host}/api/jarvis/say', WFHTTPMethod='POST', ShowHeaders=True,
+                 WFHTTPHeaders=key, WFHTTPBodyType='JSON', WFJSONValues=fields(('text', output(said, 'Dictated Text')))),
+            # in Opti's own voice, made on the Mac like in the app
+            step('downloadurl', UUID=voice, WFURL=f'https://{host}/api/tts', WFHTTPMethod='POST', ShowHeaders=True,
+                 WFHTTPHeaders=key, WFHTTPBodyType='JSON', WFJSONValues=fields(('text', output(answer, 'Contents of URL')))),
+            step('playsound', WFInput={'Value': {'Type': 'ActionOutput', 'OutputUUID': voice, 'OutputName': 'Contents of URL'},
+                                       'WFSerializationType': 'WFTextTokenAttachment'}),
+            # Opti ends a goodbye with [end] (never spoken): stop listening. Not an invisible character: iOS counts that as
+            # an empty value and the If stops the shortcut with "choose a value for each parameter" after the first answer.
+            step('conditional', GroupingIdentifier=done, WFControlFlowMode=0, WFCondition=99, WFConditionalActionString='[end]',
+                 WFInput={'Type': 'Variable', 'Variable': {'Value': {'Type': 'ActionOutput', 'OutputUUID': answer, 'OutputName': 'Contents of URL'},
+                                                           'WFSerializationType': 'WFTextTokenAttachment'}}),
+            step('pausemusic', WFPlayPauseBehavior='Play'),
+            step('exit'),
+            step('conditional', GroupingIdentifier=done, WFControlFlowMode=2),
+            step('repeat.count', GroupingIdentifier=loop, WFControlFlowMode=2),
+            step('pausemusic', WFPlayPauseBehavior='Play'),  # the 100-turn backstop
+        ],
+        'WFWorkflowIcon': {'WFWorkflowIconStartColor': 463140863, 'WFWorkflowIconGlyphNumber': 59511},
+        'WFWorkflowTypes': [], 'WFWorkflowInputContentItemClasses': ['WFStringContentItem'], 'WFWorkflowHasShortcutInputVariables': False,
+    })
+
+
+def share_shortcut(path):
+    """A signed "Save to Fleet" shortcut for the iPhone's share sheet: share a link (an Instagram reel, a TikTok, a page) or
+    some text from any app and it lands in Fleet: links go to Shared, where an agent breaks each one down (what it is,
+    is it worth doing, notes), and plain text goes to Brain Dump. Run on its own (widget, Action Button) it saves what's on the clipboard.
+    It adds a reminder to the Fleet Inbox list, not a call to the Mac, so it works offline, with the Mac asleep or off the
+    tailnet; iCloud carries it over and the dashboard picks it up within a minute of the Mac being awake."""
+    kit('inbox', INBOX)  # makes the list (and asks for Reminders access) so the phone has it to add to
+    shared = sc_token({'Type': 'ExtensionInput'})
+    sign_shortcut(path, {
+        'WFWorkflowActions': [
+            # both spellings of the list: Shortcuts has used each in different versions
+            sc_step('addnewreminder', WFCalendarItemTitle=shared, WFCalendarItemCalendar=INBOX,
+                    WFCalendarDescriptor={'Title': INBOX, 'IsAllCalendar': False}),
+            sc_step('notification', WFNotificationActionBody='Saved to Fleet', WFNotificationActionSound=False),
+        ],
+        'WFWorkflowIcon': {'WFWorkflowIconStartColor': 463140863, 'WFWorkflowIconGlyphNumber': 59446},
+        'WFWorkflowTypes': ['ActionExtension'], 'WFWorkflowHasShortcutInputVariables': True,
+        'WFWorkflowInputContentItemClasses': ['WFURLContentItem', 'WFStringContentItem'],
+        'WFWorkflowNoInputBehavior': {'Name': 'WFWorkflowNoInputBehaviorGetClipboard', 'Parameters': {}},
+    })
+
+
+# Shortcuts' plist pieces, shared by the shortcuts above
+sc_text = lambda s: {'Value': {'string': s}, 'WFSerializationType': 'WFTextTokenString'}
+sc_token = lambda attachment: {'Value': {'string': '\ufffc', 'attachmentsByRange': {'{0, 1}': attachment}}, 'WFSerializationType': 'WFTextTokenString'}
+sc_fields = lambda *kv: {'Value': {'WFDictionaryFieldValueItems': [{'WFItemType': 0, 'WFKey': sc_text(k), 'WFValue': v} for k, v in kv]},
+                         'WFSerializationType': 'WFDictionaryFieldValue'}
+sc_step = lambda ident, **p: {'WFWorkflowActionIdentifier': f'is.workflow.actions.{ident}', 'WFWorkflowActionParameters': p}
+
+
+def sign_shortcut(path, workflow):
+    """Write WORKFLOW as a shortcut file anyone can import, signed by macOS, readable only by you."""
+    import plistlib
+    import tempfile
+    workflow = {'WFWorkflowClientVersion': '2302.0.4', 'WFWorkflowMinimumClientVersion': 900, 'WFWorkflowMinimumClientVersionString': '900',
+                'WFWorkflowImportQuestions': [], 'WFWorkflowOutputContentItemClasses': [], 'WFQuickActionSurfaces': [], **workflow}
+    with tempfile.NamedTemporaryFile(suffix='.shortcut') as raw:
+        plistlib.dump(workflow, raw, fmt=plistlib.FMT_BINARY)
+        raw.flush()
+        r = subprocess.run(['shortcuts', 'sign', '--mode', 'anyone', '--input', raw.name, '--output', path], capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(f'Could not sign the shortcut: {(r.stderr or r.stdout).strip()[:300]}')
+    os.chmod(path, 0o600)
+    print(path)
+
+
+def mac_setup(quiet=False):
+    """Build the Calendar/Reminders helper. Permissions are asked on first use (or from Settings → Mac access)."""
+    src = os.path.join(os.path.dirname(FLEET), 'dashboard', 'mac')
+    os.makedirs(os.path.dirname(KIT), exist_ok=True)
+    r = subprocess.run(['swiftc', '-O', '-o', KIT, f'{src}/fleetkit.swift', '-Xlinker', '-sectcreate', '-Xlinker', '__TEXT',
+                        '-Xlinker', '__info_plist', '-Xlinker', f'{src}/Info.plist'], capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(f'Could not build the Calendar helper (needs Xcode command line tools): {r.stderr.strip()[:300]}')
+    if not quiet:
+        print('Mac helpers ready. Calendar, Reminders, Spotify, Mail and window control ask for permission the first time.')
+
+
+def tts_install():
+    """Natural voice for Opti: Kokoro (open-weight, Apache-2.0) in its own Python env under ~/.fleet/tts (~350 MB)."""
+    d = f'{FLEET_DIR}/tts'
+    os.makedirs(d, exist_ok=True)
+    uv = shutil.which('uv') or sys.exit('Needs uv (brew install uv).')
+    if not os.path.exists(f'{d}/venv/bin/python'):
+        subprocess.run([uv, 'venv', '-q', '--python', '3.12', f'{d}/venv'], check=True)
+    subprocess.run([uv, 'pip', 'install', '-q', 'kokoro-onnx', 'soundfile'], check=True, env={**os.environ, 'VIRTUAL_ENV': f'{d}/venv'})
+    base = 'https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0'
+    for f in ('kokoro-v1.0.onnx', 'voices-v1.0.bin'):
+        if not os.path.exists(f'{d}/{f}') or os.path.getsize(f'{d}/{f}') < 1_000_000:
+            print(f'Downloading {f}…')
+            urllib.request.urlretrieve(f'{base}/{f}', f'{d}/{f}')
+    print('Natural voice installed. Opti speaks with it from now on.')
+
+
+def dash_uninstall():
+    subprocess.run(['launchctl', 'bootout', f'gui/{os.getuid()}/{LABEL}'], capture_output=True)
+    if os.path.exists(PLIST):
+        os.remove(PLIST)
+    ts, port = tailscale(), config()['port']
+    if ts and f'127.0.0.1:{port}' in out(ts, 'serve', 'status', '--json'):
+        subprocess.run([ts, 'serve', '--https=443', 'off'], capture_output=True)
+    print('Dashboard stopped and removed from login items.')
+
+
+def selftest():
+    procs = {
+        10: dict(pid=10, ppid=1, age='1', tty='s0', cmd='tmux'),
+        11: dict(pid=11, ppid=10, age='1', tty='s1', cmd='caffeinate -ms /bin/zsh'),
+        12: dict(pid=12, ppid=11, age='1', tty='s1', cmd='/bin/zsh'),
+        20: dict(pid=20, ppid=12, age='1', tty='s1', cmd='claude'),
+        21: dict(pid=21, ppid=20, age='1', tty='s1', cmd='/bin/zsh -c until done; do sleep 300; done'),
+        22: dict(pid=22, ppid=21, age='1', tty='s1', cmd='sleep 300'),
+        30: dict(pid=30, ppid=1, age='1', tty='s2', cmd='node /opt/homebrew/bin/codex'),
+        31: dict(pid=31, ppid=30, age='1', tty='s2', cmd='/x/vendor/bin/codex'),
+        40: dict(pid=40, ppid=1, age='1', tty='s3', cmd='bash /Users/w/.local/bin/agent'),
+        50: dict(pid=50, ppid=1, age='1', tty='??', cmd='/Applications/X.app/Contents/codex app-server'),
+        51: dict(pid=51, ppid=1, age='1', tty='??', cmd='/usr/sbin/distnoted agent'),
+        52: dict(pid=52, ppid=1, age='1', tty='??', cmd='bun /x/claude-mem/worker-service.cjs --daemon'),
+        53: dict(pid=53, ppid=52, age='1', tty='??', cmd='/opt/homebrew/bin/claude --output-format stream-json'),
+        54: dict(pid=54, ppid=1, age='1', tty='??', cmd='claude -p --model sonnet --no-session-persistence --system-prompt x'),
+        60: dict(pid=60, ppid=1, age='1', tty='??', cmd='node -e require("claude")'),
+    }
+    agents, top, waiters = find(procs)
+    assert top == [20, 30, 40, 50, 53, 54], top
+    assert service(procs, 54) == 'one-shot helper'
+    assert agents[40] == 'cursor' and agents[30] == 'codex'
+    assert waiters == [21], waiters
+    assert owner(procs, 21, agents) == 'claude 20'
+    assert where(procs, 20, {11: ('importer', 0)}) == 'safe · importer · background'
+    assert where(procs, 30, {}) == 'dies with window' and where(procs, 50, {}) == 'app/service'
+    assert where(procs, 53, {}) == 'claude-mem observer'
+    assert secs('1-02:03:04') == 93784 and secs('05:06') == 306
+    assert tool('node /opt/homebrew/bin/copilot') == 'copilot' and tool('/Users/w/.local/bin/agy') == 'agy'
+
+    # launch argv for every tool
+    assert launch_argv('claude', 'hi there', 'opus', 'high') == ['claude', '--model', 'opus', '--effort', 'high', 'hi there']
+    assert launch_argv('codex', 'go', 'gpt-5', 'high') == ['codex', '-m', 'gpt-5', '-c', 'model_reasoning_effort=high', 'go']
+    assert launch_argv('codex', resume='abc') == ['codex', 'resume', 'abc']
+    assert launch_argv('cursor', 'go', 'sonnet') == ['cursor-agent', '--model', 'sonnet', 'go']
+    assert launch_argv('copilot', 'go', resume='s1') == ['copilot', '--resume=s1', '-i', 'go']
+    assert launch_argv('agy', 'go', effort='max') == ['agy', '--effort', 'max', '-i', 'go']
+    assert launch_argv('agy', resume='c1') == ['agy', '--conversation', 'c1']
+    assert launch_argv('claude', extra='--add-dir /x') == ['claude', '--add-dir', '/x']
+    for bad in (lambda: launch_argv('cursor', effort='high'), lambda: launch_argv('nope'), lambda: launch_argv('codex', 'go', deny='["Bash(rm *)"]')):
+        try:
+            bad()
+            raise AssertionError('expected exit')
+        except SystemExit:
+            pass
+    assert NAME_RE.match('target-px.2_a') and not NAME_RE.match('a b') and not NAME_RE.match('x;rm') \
+        and not NAME_RE.match('')
+
+    # hooks install keeps existing hooks, is idempotent, and uninstall restores the original
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        path = f'{d}/settings.json'
+        orig = {'model': 'opus', 'hooks': {'Stop': [{'hooks': [{'type': 'command', 'command': 'say done'}]}]}}
+        with open(path, 'w') as f:
+            json.dump(orig, f)
+        sys.stdout, real = open(os.devnull, 'w'), sys.stdout
+        try:
+            hooks('install', path)
+            hooks('install', path)
+            with open(path) as f:
+                s = json.load(f)
+            hooks('uninstall', path)
+        finally:
+            sys.stdout = real
+        assert s['model'] == 'opus' and len(s['hooks']) == 6, s
+        assert s['hooks']['PermissionRequest'][0]['matcher'] == 'AskUserQuestion|ExitPlanMode'
+        assert s['hooks']['PermissionRequest'][0]['hooks'][0]['async'] is False
+        assert len(s['hooks']['Stop']) == 2 and s['hooks']['Stop'][0]['hooks'][0]['command'] == 'say done'
+        assert s['hooks']['PreToolUse'][0]['hooks'][0]['async'] is True
+        with open(path) as f:
+            assert json.load(f) == orig
+    # Apple Notes parsing, on a note built in the same layout Notes stores
+    import gzip
+
+    def enc_varint(n):
+        out = b''
+        while True:
+            out += bytes([(n & 0x7F) | (0x80 if n > 0x7F else 0)])
+            n >>= 7
+            if not n:
+                return out
+
+    def fld(num, val):
+        if isinstance(val, int):
+            return enc_varint(num << 3) + enc_varint(val)
+        return enc_varint(num << 3 | 2) + enc_varint(len(val)) + val
+
+    def run(n, style=None, done=None):
+        para = b'' if style is None else fld(1, style) + (fld(5, fld(1, b'u') + fld(2, done)) if done is not None else b'')
+        return fld(5, fld(1, n) + (fld(2, para) if style is not None else b''))
+    lines = ['000 Brain Dump:', 'Fix login 🙂', 'Ship it', 'plain line']
+    text = '\n'.join(lines) + '\n'
+    u16 = [len((ln + '\n').encode('utf-16-le')) // 2 for ln in lines]
+    note = fld(2, text.encode()) + run(u16[0]) + run(u16[1], CHECKLIST, 0) + run(u16[2], CHECKLIST, 1) + run(u16[3])
+    blob = gzip.compress(fld(2, fld(3, note)))
+    assert note_lines(blob) == [('000 Brain Dump:', False, False), ('Fix login 🙂', True, False), ('Ship it', True, True),
+                                ('plain line', False, False)], note_lines(blob)
+    assert notes_list_name('000 Brain Dump:') == 'Brain Dump' and notes_list_name('001 PRIORITY:') == 'Priority'
+    assert notes_list_name('011 Side Projects') == 'Side Projects'
+    assert launch_argv('claude', 'hi', about='A "b"') == ['claude', '--append-system-prompt', 'A "b"', 'hi']
+    assert launch_argv('claude', 'hi', deny='["Bash(rm *)"]', about='A') == ['claude', '--settings', '{"permissions": {"deny": ["Bash(rm *)"]}}', '--append-system-prompt', 'A', 'hi']
+    assert launch_argv('codex', about='A "b"') == ['codex', '-c', 'developer_instructions="A \\"b\\""']
+    assert launch_argv('copilot', 'hi', about='A') == ['copilot', '-i', 'hi\n\n[Fleet] A']
+    assert launch_argv('cursor', '/compact', about='A')[-1] == '/compact' and 'A Nothing to do yet' in launch_argv('cursor', about='A')[-1]
+    t = parse_when('+2h')
+    assert abs(t - time.time() - 7200) < 5 and parse_when('1800000000') == 1800000000
+    assert parse_when('23:59') > time.time() and parse_when('2030-01-02 03:04') > time.time()
+    # fleet secret: a saved key reaches the command and never its printed output
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        env, me = {**os.environ, 'FLEET_DIR': d}, os.path.realpath(__file__)
+        subprocess.run([sys.executable, me, 'secret', 'set', 'K'], input='s3cret-value\n', text=True, env=env, capture_output=True, check=True)
+        r = subprocess.run([sys.executable, me, 'secret', 'run', 'K', '--', 'sh', '-c', 'echo "v=$K"; test "$K" = s3cret-value'], text=True, env=env, capture_output=True)
+        assert r.returncode == 0 and r.stdout == 'v=[K]\n', r
+        assert oct(os.stat(f'{d}/secrets/K').st_mode)[-3:] == '600'
+    print('ok')
+
+
+def secret(rest):
+    """Keys the owner hands to agents without the agents reading them. One file per key in ~/.fleet/secrets, readable only
+    by this user. `set` takes the value at a hidden prompt (or stdin), never as an argument, so it is not in shell history
+    or the chat. `run` gives a command the keys as environment variables and blanks the values out of what it prints.
+    ponytail: a file per key, not the Keychain (a server or SSH session can't unlock it). An agent runs as this user, so
+    this keeps keys out of sight in normal use; it is not a wall against an agent that goes and opens the files."""
+    folder = os.path.join(FLEET_DIR, 'secrets')
+    usage = 'fleet secret ask NAME [WHY] | set NAME | list | rm NAME | run NAME[,NAME…] -- COMMAND…   (NAME: letters, digits, _)'
+    ok = lambda n: re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', n) or sys.exit(usage)
+    if len(rest) >= 2 and rest[0] == 'ask' and ok(rest[1]):
+        # run by an agent: a box to paste the key into appears on its page in the Fleet app; Fleet messages the agent once it's saved
+        agent = out('tmux', 'display-message', '-p', '-t', os.environ.get('TMUX_PANE', ''), '#S').strip() if os.environ.get('TMUX') else ''
+        if not agent:
+            sys.exit(f'Not in a Fleet session, so there is no chat to ask in. The owner can run: fleet secret set {rest[1]}')
+        try:
+            api('POST', '/api/secrets/ask', {'agent': agent, 'name': rest[1], 'why': ' '.join(rest[2:])})
+        except Exception as e:
+            sys.exit(f'Could not ask ({e}). Is the dashboard running? The owner can also run: fleet secret set {rest[1]}')
+        return print(f'Asked. A box to paste {rest[1]} is on this agent\'s page in the Fleet app. Fleet sends a message here when it is saved.')
+    if rest == ['list']:
+        return print('\n'.join(sorted(os.listdir(folder))) if os.path.isdir(folder) and os.listdir(folder) else 'No keys saved. fleet secret set NAME')
+    if len(rest) == 2 and rest[0] == 'set' and ok(rest[1]):
+        import getpass
+        value = (getpass.getpass(f'Paste {rest[1]} (hidden), then Return: ') if sys.stdin.isatty() else sys.stdin.read()).strip()
+        if not value:
+            sys.exit('Nothing pasted; nothing saved.')
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        fd = os.open(os.path.join(folder, rest[1]), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            f.write(value)
+        return print(f'Saved {rest[1]} ({len(value)} characters).')
+    if len(rest) == 2 and rest[0] == 'rm' and ok(rest[1]):
+        try:
+            os.remove(os.path.join(folder, rest[1]))
+        except FileNotFoundError:
+            sys.exit(f'No key named {rest[1]}.')
+        return print(f'Removed {rest[1]}.')
+    if len(rest) >= 4 and rest[0] == 'run' and rest[2] == '--':
+        values = {}
+        for n in rest[1].split(','):
+            ok(n)
+            try:
+                values[n] = open(os.path.join(folder, n)).read()
+            except FileNotFoundError:
+                sys.exit(f'No key named {n}. The owner saves it with: fleet secret set {n}')
+        child = subprocess.Popen(rest[3:], env={**os.environ, **values}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        # ponytail: blanks the value itself, a line at a time; an encoded copy (base64, hex) would get through
+        for line in child.stdout:
+            for n, v in values.items():
+                line = line.replace(v.encode(), f'[{n}]'.encode())
+            sys.stdout.buffer.write(line)
+            sys.stdout.buffer.flush()
+        sys.exit(child.wait())
+    sys.exit(usage)
+
+
+def sudo(rest):
+    """Run by an agent: the owner reads COMMAND on the agent's page in the app and types the Mac password there. The dashboard
+    runs it once and messages the agent the result. The password never reaches the agent."""
+    if len(rest) < 3 or rest[1] != '--' or not rest[0].strip():
+        sys.exit('fleet sudo "WHY, in plain words" -- COMMAND…')
+    argv = rest[3:] if rest[2] == 'sudo' else rest[2:]
+    path = shutil.which(argv[0]) if argv else None
+    if not path:
+        sys.exit('No such command to run.')
+    agent = out('tmux', 'display-message', '-p', '-t', os.environ.get('TMUX_PANE', ''), '#S').strip() if os.environ.get('TMUX') else ''
+    if not agent:
+        sys.exit('Not in a Fleet session, so there is no page to ask on. The owner can run it in Terminal with sudo.')
+    try:
+        api('POST', '/api/sudo/ask', {'agent': agent, 'why': rest[0], 'argv': [os.path.abspath(path), *argv[1:]], 'cwd': os.getcwd()})
+    except urllib.error.HTTPError as e:
+        sys.exit(f'Could not ask: {json.loads(e.read() or "{}").get("error", e)}')
+    except Exception as e:
+        sys.exit(f'Could not ask ({e}). Is the dashboard running?')
+    print('Asked. The command and a password box are on this agent\'s page in the Fleet app. Fleet sends the result here.')
+
+
+def tool_data(v):
+    """The data for a tool, with every "image:/path" in it replaced by the picture itself: the page can't load files."""
+    if isinstance(v, dict):
+        return {k: tool_data(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [tool_data(x) for x in v]
+    if not (isinstance(v, str) and v.startswith('image:')):
+        return v
+    import base64, mimetypes, tempfile
+    path = os.path.expanduser(v[len('image:'):])
+    kind = mimetypes.guess_type(path)[0] or ''
+    if not kind.startswith('image/') or not os.path.isfile(path):
+        sys.exit(f'Not a picture: {path}')
+    with tempfile.TemporaryDirectory() as d:
+        small = f'{d}/p.jpg'
+        if shutil.which('sips') and not subprocess.run(['sips', '-Z', '1000', '-s', 'format', 'jpeg', path, '--out', small], capture_output=True).returncode:
+            path, kind = small, 'image/jpeg'
+        with open(path, 'rb') as f:
+            return f'data:{kind};base64,{base64.b64encode(f.read()).decode()}'
+
+
+def ask_tool(rest):
+    """Small screens for fast answers (dashboard/server/tools.ts). Run by agents."""
+    usage = 'fleet tool list | show NAME | open NAME|PAGE.html "WHY, in plain words" < DATA.json'
+    try:
+        if rest == ['list']:
+            kept = api('GET', '/api/tools')
+            return print('\n'.join(f'{t["name"]}: {t["about"]}\n    data: {t["takes"] or "see fleet tool show " + t["name"]}' for t in kept) or 'No tools kept yet. Build one page and open it: docs/agent-tools.md')
+        if len(rest) == 2 and rest[0] == 'show':
+            return print(api('GET', f'/api/tools/{urllib.parse.quote(rest[1], safe="")}')['html'])
+        if len(rest) != 3 or rest[0] != 'open':
+            sys.exit(usage)
+        agent = out('tmux', 'display-message', '-p', '-t', os.environ.get('TMUX_PANE', ''), '#S').strip() if os.environ.get('TMUX') else ''
+        if not agent:
+            sys.exit('Not in a Fleet session, so there is no page to open it on.')
+        body = {'agent': agent, 'why': rest[2], 'name': rest[1]}
+        if rest[1].endswith('.html'):
+            with open(rest[1]) as f:
+                body.update(html=f.read(), name=os.path.basename(rest[1])[:-len('.html')])
+        raw = '' if sys.stdin.isatty() else sys.stdin.read()
+        body['data'] = tool_data(json.loads(raw)) if raw.strip() else None
+        api('POST', '/api/tool-asks', body, timeout=30)
+    except urllib.error.HTTPError as e:
+        sys.exit(f'Fleet said no: {json.loads(e.read() or "{}").get("error", e)}')
+    except (OSError, ValueError) as e:
+        sys.exit(f'{e}' if isinstance(e, (FileNotFoundError, ValueError)) else f'Could not reach the dashboard ({e}).')
+    print("Opened on this agent's page in the Fleet app. The answer arrives here as a message from Fleet; don't wait or poll for it.")
+
+
+def main(args):
+    if not args:
+        return show(snapshot())
+    if args == ['all']:
+        return show(snapshot(), everything=True)
+    cmd, rest = args[0], args[1:]
+    if cmd == 'json':
+        return print(json.dumps(rows(snapshot(), everything=rest == ['all'])))
+    if cmd == 'new' and rest:
+        return new(rest)
+    if cmd in ('resume', 'attach', 'a') and len(rest) == 1:
+        return open_session(rest[0])
+    if cmd == 'rename' and len(rest) == 2:
+        return rename(*rest)
+    if cmd == 'pause' and len(rest) == 1:
+        return pause(rest[0])
+    if cmd == 'pause' and len(rest) == 3 and rest[1] == '--until':
+        return pause(rest[0], rest[2])
+    if cmd == 'adopt' and rest and rest[0].isdigit():
+        names = [a for a in rest[1:] if a != '--force']
+        return adopt(int(rest[0]), names[0] if names else None, force='--force' in rest)
+    if cmd == 'ask' and rest:
+        return ask(' '.join(rest))
+    if cmd == 'memory' and not rest:
+        return memory()
+    if cmd == 'remember' and rest:
+        return remember(rest)
+    if cmd == 'paused' and not rest:
+        return paused_list()
+    if cmd == 'unpause' and rest and rest[0] != '--detach':
+        return unpause(rest[0], detach='--detach' in rest[1:])
+    if cmd == 'idea':
+        return idea(rest)
+    if cmd == 'sudo':
+        return sudo(rest)
+    if cmd == 'tool':
+        return ask_tool(rest)
+    if cmd == 'secret':
+        return secret(rest)
+    if cmd == 'checklist':
+        return checklist(rest)
+    if cmd == 'role':
+        return role(rest)
+    if cmd == 'restore' and len(rest) <= 1:
+        return restore(rest)
+    if cmd == 'read' and rest:
+        return read(rest)
+    if cmd == 'import-notes':
+        return import_notes(rest)
+    if cmd == 'hook' and len(rest) == 1:
+        return hook(rest[0])
+    if cmd == 'hooks' and rest in (['install'], ['uninstall']):
+        return hooks(rest[0])
+    if cmd == 'dash' and not rest:
+        return dash()
+    if cmd == 'dash' and rest[:1] == ['install'] and set(rest[1:]) <= {'--local'}:
+        return dash_install(local='--local' in rest)
+    if cmd == 'mac' and rest:
+        return mac(rest)
+    if cmd == 'app' and rest == ['pair']:
+        host = ts_host()
+        if not host:
+            sys.exit('Pairing a phone needs the dashboard on your tailnet: install Tailscale, then fleet dash install.')
+        try:
+            code = api('POST', '/api/pair', {})['code']
+        except Exception:
+            sys.exit('The dashboard is not running (fleet dash install), so there is nothing to pair with.')
+        # a one-time code, not the access key: safe to send to yourself
+        return print(f'Paste this into the Fleet app on your iPhone (Or paste the link → Pair). It works once, for 10 minutes:\n\nhttps://{host}/?pair={code}\n')
+    if cmd == 'app' and rest[:1] == ['ship'] and set(rest[1:]) <= {'--mac'}:
+        return app_ship('--mac' in rest)
+    if cmd == 'dash' and rest == ['app']:
+        return dash_app()
+    if cmd == 'dash' and rest == ['update']:
+        return dash_update()
+    if cmd == 'dash' and rest[:1] == ['siri'] and len(rest) <= 3:  # siri [FILE] [HOST]
+        return siri_shortcut(rest[1] if len(rest) > 1 else os.path.expanduser('~/Desktop/Opti.shortcut'), rest[2] if len(rest) > 2 else '')
+    if cmd == 'dash' and rest[:1] == ['share'] and len(rest) <= 3:  # share [FILE] [HOST]
+        return share_shortcut(rest[1] if len(rest) > 1 else os.path.expanduser('~/Desktop/Save to Fleet.shortcut'))
+    if cmd == 'tts' and rest == ['install']:
+        return tts_install()
+    if cmd == 'dash' and rest == ['uninstall']:
+        return dash_uninstall()
+    if cmd in ('resume', 'attach', 'a') and not rest:
+        names = out('tmux', 'list-sessions', '-F', '#{session_name}').split()
+        if len(names) == 1:
+            return open_session(names[0])
+        sys.exit('Sessions: ' + ', '.join(names) + '\nfleet resume NAME' if names else 'No tmux sessions.')
+    if cmd == 'peek' and len(rest) == 1:
+        screen = subprocess.run(['tmux', 'capture-pane', '-p', '-t', f'={rest[0]}:', '-S', '-200'],
+                                capture_output=True, text=True)
+        if screen.returncode:
+            sys.exit(f'No tmux session named {rest[0]}.')
+        return print('\n'.join(screen.stdout.rstrip().splitlines()[-40:]))
+    if cmd in ('help', '-h', '--help'):
+        return print(__doc__)
+    if cmd == 'kill' and len(rest) == 1:
+        return kill(snapshot(), rest[0])
+    if cmd == 'tmux-restart' and not rest:
+        return tmux_restart()
+    if cmd == 'selftest':
+        return selftest()
+    sys.exit(__doc__)
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

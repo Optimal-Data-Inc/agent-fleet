@@ -1,0 +1,199 @@
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Event } from '../server/opti.ts'
+
+// a throwaway Fleet home; `fleet` is a no-op and nothing else is on PATH, so a turn can't reach the Mac, tmux or `claude -p`
+process.env.FLEET_DIR = mkdtempSync(join(tmpdir(), 'fleet-opti-turn-'))
+writeFileSync(join(process.env.FLEET_DIR, 'config.json'), JSON.stringify({ port: 1, key: 'k', owner: 'Will' }))
+process.env.FLEET_BIN = '/usr/bin/true'
+process.env.PATH = mkdtempSync(join(tmpdir(), 'fleet-empty-path-'))
+const { runOpti, runCollected, runRoutine, optiDeps, working } = await import('../server/index.ts')
+const { db, saveConfig } = await import('../server/store.ts')
+const L = await import('../server/opti-local.ts')
+const R = await import('../server/routines.ts')
+
+const synth = vi.fn(async () => '/nowhere/sentence.m4a')
+optiDeps.synth = synth
+saveConfig({ ai_order: ['claude'] }) // and with PATH empty the offline fallback can't reach a real CLI
+
+const turn = async (said: string, threadId = L.newThread().id) => {
+  const events: Event[] = []
+  await runOpti(said, { threadId }, e => events.push(e), new AbortController().signal)
+  return { events, threadId }
+}
+
+beforeEach(() => synth.mockClear())
+
+describe('runOpti', () => {
+  it('an instant turn streams start, text, audio, done', async () => {
+    const { events } = await turn('undo')
+    expect(events.map(e => e.type)).toEqual(['start', 'text', 'audio', 'done'])
+    expect(events[2]).toMatchObject({ type: 'audio', text: 'Nothing of mine to undo.', url: expect.stringMatching(/^\/api\/opti\/audio\/[a-f0-9]{16}\.m4a$/) })
+    expect(synth).toHaveBeenCalledOnce()
+  })
+
+  it('an instant turn lands in the API history, so the next turn can see it', async () => {
+    const { threadId } = await turn('undo')
+    expect(L.history(threadId)).toEqual([{ role: 'user', content: 'undo' }, { role: 'assistant', content: 'Nothing of mine to undo.' }])
+  })
+
+  it('tells the brain where the turn came from', async () => {
+    let context = ''
+    optiDeps.brain = async o => { context = o.context; return { text: '', usd: 0 } }
+    const ctx = async (device: string) => { await runOpti('how is it going?', { threadId: L.newThread().id, device }, () => {}, new AbortController().signal); return context }
+    expect(await ctx('phone')).toMatch(/\nWill is on their phone, away from the Mac: keep it short, nothing about their screen or windows\.$/)
+    expect(await ctx('routine')).toMatch(/\nNobody is listening: this is a scheduled routine .* Cards are not kept, so put everything in words\.$/)
+    expect(await ctx('web')).toMatch(/\nTime: [^\n]+$/)
+  })
+
+  it('never falls back to the offline brain once a tool acted, and the cut save keeps the card and Undo', async () => {
+    optiDeps.brain = async o => {
+      await o.hooks.act({ type: 'idea', text: 'buy milk', list: '' } as any)
+      await o.hooks.act({ type: 'run', text: 'fix the pagination' } as any) // waits for an OK: a card
+      throw new Error('overloaded')
+    }
+    const { events, threadId } = await turn('add milk and start a fixer')
+    expect(events.map(e => e.type)).toEqual(['start', 'ask', 'error'])
+    const saved = L.messages(threadId).at(-1)!
+    expect(saved.who).toBe('bot')
+    const meta = JSON.parse(saved.meta)
+    expect(meta).toMatchObject({ brain: 'claude', cut: true, undo: expect.any(Number), proposals: [{ summary: expect.stringContaining('fix the pagination'), state: 'pending' }] })
+    expect(meta.proposals[0].id).toBe(L.pendingProposals(threadId)[0].id)
+  })
+
+  it('a routine asks before starting an agent for Will to work with', async () => { // a helper it may start: test/helpers.test.ts
+    let r: unknown
+    optiDeps.brain = async o => { r = await o.hooks.act({ type: 'start', text: 'look again', with_will: true } as any); return { text: '', usd: 0 } }
+    await runOpti('report', { threadId: L.newThread().id, device: 'routine' }, () => {}, new AbortController().signal)
+    expect(r).toMatchObject({ ran: false, waiting: 'your OK' })
+  })
+
+  it('runCollected makes no speech and still answers', async () => {
+    optiDeps.brain = async o => { o.emit({ type: 'text', text: 'All quiet. Nothing needs you.' }); return { text: 'All quiet. Nothing needs you.', usd: 0 } }
+    const r = await runCollected('how is the importer doing?', { threadId: L.newThread().id })
+    expect(r).toMatchObject({ say: 'All quiet. Nothing needs you.', mode: 'claude', end: false })
+    expect(synth).not.toHaveBeenCalled()
+  })
+})
+
+describe('coming back to a conversation', () => {
+  it('says what she is doing while she is on it, and nothing once she is done', async () => {
+    const t = L.newThread()
+    let during: string | undefined, step: string | undefined
+    optiDeps.brain = async o => {
+      during = working.get(t.id)?.label
+      o.emit({ type: 'working', tool: 'work', label: 'checking your bank' })
+      step = working.get(t.id)?.label
+      o.emit({ type: 'text', text: 'Done.' })
+      return { text: 'Done.', usd: 0 }
+    }
+    await turn('how much is in the bank', t.id)
+    expect([during, step, working.has(t.id)]).toEqual(['thinking', 'checking your bank', false])
+  })
+  it('finds the messages a restart left without an answer', () => {
+    const cut = L.newThread(), fine = L.newThread(), old = L.newThread()
+    L.addMessage(cut, 'you', 'call who first?')
+    L.addMessage(fine, 'you', 'hi'); L.addMessage(fine, 'bot', 'Hi.')
+    db.prepare('UPDATE jarvis_messages SET at = at - 3600 WHERE id = ?').run(L.addMessage(old, 'you', 'yesterday'))
+    const ids = L.unanswered().map(t => t.id)
+    expect(ids).toContain(cut.id)
+    expect(ids).not.toContain(fine.id)
+    expect(ids).not.toContain(old.id)
+  })
+})
+
+describe('routines', () => {
+  it('a routine phrase reaches the brain expanded while the stored message is what Will said', async () => {
+    let heard = ''
+    optiDeps.brain = async o => { heard = o.said; o.emit({ type: 'text', text: 'Here it is.' }); return { text: 'Here it is.', usd: 0 } }
+    const { events, threadId } = await turn('Give me the morning brief.')
+    expect(heard).toMatch(/^Will said "morning brief", which means: Morning brief/)
+    expect(L.messages(threadId).map(m => m.text)).toEqual(['Give me the morning brief.', 'Here it is.'])
+    expect(events.at(-1)).toMatchObject({ type: 'done', brain: 'claude' })
+  })
+  it('do routine saves with a time and removes with empty text, never asking', async () => {
+    const results: unknown[] = []
+    optiDeps.brain = async o => {
+      results.push(await o.hooks.act({ type: 'routine', name: 'Weekly Shop', text: 'plan the weekly shop', at: '07:30' } as any))
+      results.push(await o.hooks.act({ type: 'routine', name: 'weekly shop', text: '' } as any))
+      return { text: '', usd: 0 }
+    }
+    const { events } = await turn('save that as weekly shop, every day at 7:30')
+    expect(results).toEqual([{ ran: true, result: 'saved “weekly shop”, every day at 07:30' }, { ran: true, result: 'removed “weekly shop”' }])
+    expect(events.some(e => e.type === 'ask')).toBe(false)
+    expect(R.get('weekly shop')).toBeUndefined()
+  })
+  it('refuses a routine named like a built-in command', async () => {
+    let refused: Promise<unknown> = Promise.resolve()
+    optiDeps.brain = async o => { refused = o.hooks.act({ type: 'routine', name: 'good night', text: 'pause the importers' } as any); refused.catch(() => {}); return { text: '', usd: 0 } }
+    await turn('save that as good night')
+    await expect(refused).rejects.toThrow('“good night” is already a command') // the do tool hands the brain { ran: false, error }
+    expect(R.get('good night')).toBeUndefined()
+  })
+})
+
+describe('scheduled routines', () => {
+  it('pushes the reply with a link to its own thread, and a "didn\'t run" alert when the turn fails', async () => {
+    const push = await import('../server/push.ts')
+    const r = R.get('morning brief')!
+    optiDeps.brain = async o => { o.emit({ type: 'text', text: 'Calendar is clear.' }); return { text: 'Calendar is clear.', usd: 0 } }
+    const t0 = Date.now() - 1
+    await runRoutine(r)
+    let a = push.alertsSince(t0)
+    expect(a).toHaveLength(1)
+    expect(a[0]).toMatchObject({ title: 'Opti', body: 'Calendar is clear.' })
+    expect(a[0].url).toMatch(/^\/#\/opti\/thread\/\d+$/)
+    expect(L.messages(Number(a[0].url.split('/').pop())).map(m => m.text)).toEqual(['morning brief', 'Calendar is clear.'])
+    optiDeps.brain = async o => { o.emit({ type: 'text', text: 'Half' }); throw new Error('stream died') }
+    await expect(runRoutine(r)).rejects.toThrow('stream died')
+    a = push.alertsSince(t0) // both alerts, whatever the clock did between them
+    expect(a).toHaveLength(2)
+    expect(a[1]).toMatchObject({ title: "Opti's morning brief didn't run", body: 'stream died', url: '/#/opti' })
+  })
+  it('retires its thread and may not change routines or memory', async () => {
+    const push = await import('../server/push.ts')
+    let refused: Promise<unknown> = Promise.resolve(), forgot: Promise<unknown> = Promise.resolve()
+    optiDeps.brain = async o => {
+      refused = o.hooks.act({ type: 'routine', name: 'morning brief', text: 'something else' } as any); refused.catch(() => {})
+      forgot = o.hooks.act({ type: 'forget', text: 'anything' } as any); forgot.catch(() => {})
+      o.emit({ type: 'text', text: 'Done.' }); return { text: 'Done.', usd: 0 }
+    }
+    const t0 = Date.now() - 1
+    await runRoutine(R.get('morning brief')!)
+    await expect(refused).rejects.toThrow('a scheduled run cannot change routines or memory')
+    await expect(forgot).rejects.toThrow('a scheduled run cannot change routines or memory')
+    expect(R.get('morning brief')!.prompt).toMatch(/^Morning brief/)
+    const id = Number(push.alertsSince(t0).at(-1)!.url.split('/').pop())
+    expect(L.threadFor().id).not.toBe(id)
+    expect(Math.floor(Date.now() / 1000) - L.thread(id)!.updated_at).toBeGreaterThanOrEqual(7200) // retired: two hours in the past // Siri and fleet ask start fresh, not inside the routine's run
+  })
+})
+
+describe('memory actions', () => {
+  it('remember lands in the named section and forget reports the count, neither asking', async () => {
+    const results: unknown[] = []
+    optiDeps.brain = async o => {
+      results.push(await o.hooks.act({ type: 'remember', text: 'takes Fridays off', list: 'will' } as any))
+      results.push(await o.hooks.act({ type: 'forget', text: 'fr' } as any).catch(e => e.message))
+      results.push(await o.hooks.act({ type: 'forget', text: 'fridays' } as any))
+      results.push(await o.hooks.act({ type: 'forget', text: 'fridays' } as any))
+      return { text: '', usd: 0 }
+    }
+    const { events } = await turn('I take Fridays off, remember that; actually forget it')
+    expect(results).toEqual([{ ran: true, result: 'remembered (Will)' }, 'forget needs at least three characters', { ran: true, result: 'forgot 1 line: takes Fridays off (' + new Date().toLocaleDateString() + ')' }, { ran: true, result: 'nothing matched' }])
+    expect(events.some(e => e.type === 'ask')).toBe(false)
+    expect(L.memory()).not.toMatch(/Fridays/)
+  })
+})
+
+describe('when nobody can answer', () => { // last: Claude counts as out for 5 minutes after this
+  it('a turn that fails outright still leaves an answer', async () => {
+    optiDeps.brain = async () => { throw new Error('overloaded') }
+    const t = L.newThread()
+    await expect(turn('how is it going', t.id)).rejects.toThrow('claude is not installed')
+    expect(L.messages(t.id).at(-1)).toMatchObject({ who: 'bot', text: "That didn't work: claude: claude is not installed" })
+    expect(working.has(t.id)).toBe(false)
+  })
+})

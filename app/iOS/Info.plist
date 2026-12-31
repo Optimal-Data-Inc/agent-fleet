@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <!-- a push wakes the app for a moment to refresh the widgets and the watch (Push.swift); the rest of the Info.plist is generated -->
+  <key>UIBackgroundModes</key><array><string>remote-notification</string></array>
+  <!-- Siri also knows the app as Opti: "Ask Opti" -->
+  <key>INAlternativeAppNames</key><array><dict><key>INAlternativeAppName</key><string>Opti</string><key>INAlternativeAppNamePronunciationHint</key><string>op tee</string></dict></array>
+</dict></plist>

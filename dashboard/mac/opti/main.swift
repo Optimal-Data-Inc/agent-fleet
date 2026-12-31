@@ -1,0 +1,197 @@
+// Opti.app: hold ⌃⌥Space to talk to Opti, tap it for a hands-free conversation. The turn itself runs in the dashboard's
+// #/hud page inside the panel; this app is the hotkey, the mic, on-device speech and the window.
+// Spec: docs/specs/2026-11-08-opti-mac-design.md. Built and installed by `fleet mac app install`.
+import AppKit
+
+let home = FileManager.default.homeDirectoryForCurrentUser
+let fleetDir = ProcessInfo.processInfo.environment["FLEET_DIR"].map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent(".fleet")
+struct Config: Decodable { var port: Int; var key: String }
+let config = try? JSONDecoder().decode(Config.self, from: Data(contentsOf: fleetDir.appendingPathComponent("config.json")))
+
+final class Shell: NSObject, NSApplicationDelegate {
+    enum State { case idle, holding, sending, listening, speaking } // listening/speaking: a hands-free conversation
+    var state = State.idle
+    var pressedAt = Date()
+    var endAfterIdle = false
+    let hotkey = Hotkey()
+    let speech = Speech()
+    var panel: Panel!
+    var status: StatusItem!
+    var notify: Notify!
+    var base: URL!
+    var key = ""
+    var settings = PauseSettings()
+    var quietTimer: Timer?
+    var fleetURL: URL! // Open Fleet in the Dock app: the installer's first argument (the tailnet name when there is one), else the local server
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        guard let c = config else {
+            status = StatusItem(base: nil, key: "")
+            status.note = "Run fleet mac app install"
+            return
+        }
+        base = URL(string: "http://127.0.0.1:\(c.port)/")!
+        fleetURL = CommandLine.arguments.count > 1 ? URL(string: CommandLine.arguments[1]) ?? base : base
+        key = c.key
+        panel = Panel(url: URL(string: "http://127.0.0.1:\(c.port)/?key=\(c.key)#/hud")!) // ?key= once: the server sets the cookie
+        panel.onMessage = { [weak self] t, d in self?.fromPage(t, d) }
+        status = StatusItem(base: base, key: key)
+        status.onTalk = { [weak self] in self?.tapped() }
+        status.openFleet = { [weak self] hash in self?.openFleet(hash) }
+        status.hotkeyTaken = !hotkey.register()
+        notify = Notify()
+        notify.onOpen = { [weak self] url in self?.openFleet(url.firstIndex(of: "#").map { String(url[$0...]) } ?? "#/") }
+        status.onAlert = { [weak self] title, body, url, tag in self?.notify.post(title: title, body: body, url: url, tag: tag) }
+        hotkey.onEvent = { [weak self] e in if e == .pressed { self?.pressed() } else { self?.released() } }
+        speech.onPartial = { [weak self] t in self?.heard(t) }
+        speech.onTurnEnd = { [weak self] t in self?.turnEnded(t) }
+        speech.onInterrupt = { [weak self] _ in self?.interrupted() }
+        speech.onError = { [weak self] m in self?.panel.note(m) }
+        loadSettings()
+    }
+
+    // ---------- the key ----------
+    func pressed() {
+        pressedAt = Date()
+        loadSettings()
+        switch state {
+        case .idle, .sending:
+            panel.stop()
+            panel.show()
+            panel.listen()
+            state = .holding
+            start(handsFree: false)
+        case .holding, .listening, .speaking: break // decided on release
+        }
+    }
+    func released() {
+        let heldMs = Int(Date().timeIntervalSince(pressedAt) * 1000)
+        switch state {
+        case .holding:
+            if heldMs <= settings.tapMs { // a tap: hands-free conversation (Speech.start tears the hold session down)
+                state = .listening
+                start(handsFree: true)
+                armQuiet()
+            } else {
+                state = .sending
+                speech.stop { [weak self] said in // waits for the recognizer's final words, so a quick release loses nothing
+                    guard let self, self.state == .sending else { return }
+                    if said.isEmpty { self.state = .idle; self.panel.note("Didn't catch that"); self.panel.fadeLater(2) }
+                    else { self.panel.say(said) }
+                }
+            }
+        case .listening, .speaking:
+            if heldMs <= settings.tapMs { endConversation() }
+            else { if state == .speaking { interrupted() }; speech.forceTurnEnd() }
+        case .idle, .sending: break
+        }
+    }
+    /// The menu's Talk line: same as a tap.
+    func tapped() {
+        if state == .listening || state == .speaking { return endConversation() }
+        panel.stop(); panel.show(); panel.listen()
+        state = .listening
+        start(handsFree: true)
+        armQuiet()
+    }
+
+    // ---------- the mic ----------
+    func start(handsFree: Bool) {
+        Speech.authorized { [weak self] ok in
+            guard let self else { return }
+            guard ok else {
+                self.state = .idle
+                self.quietTimer?.invalidate()
+                self.panel.note("Allow Microphone and Speech Recognition for Opti in System Settings", link: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+                self.panel.fadeLater()
+                return
+            }
+            guard self.state == (handsFree ? .listening : .holding) else { return } // released before permission came back
+            do { try self.speech.start(handsFree: handsFree) } catch { self.state = .idle; self.quietTimer?.invalidate(); self.panel.note("The microphone didn't start: \(error.localizedDescription)"); self.panel.fadeLater() }
+        }
+    }
+    func heard(_ text: String) {
+        panel.partial(text)
+        if state == .listening { armQuiet() }
+    }
+    func turnEnded(_ said: String) { // hands-free: the pause rule or "go ahead"
+        guard state == .listening else { return }
+        state = .speaking
+        quietTimer?.invalidate()
+        speech.optiSpeaking = true
+        panel.say(said)
+    }
+    func interrupted() { // three real words while Opti talks
+        panel.stop()
+        speech.optiSpeaking = false
+        endAfterIdle = false
+        state = .listening
+        armQuiet()
+    }
+
+    // ---------- the page ----------
+    func fromPage(_ type: String, _ d: [String: Any]) {
+        switch type {
+        case "speaking": speech.optiSpeaking = true
+        case "idle", "error":
+            speech.optiSpeaking = false
+            if endAfterIdle { endAfterIdle = false; return endConversation() }
+            if state == .speaking { state = .listening; armQuiet() }
+            else if state == .sending { state = .idle; panel.end(); panel.fadeLater() } // a hold turn paused the music: end() brings it back
+            else if state == .idle { panel.fadeLater() }
+        case "cards": // the page counts its own pending cards
+            let was = panel.cardPending
+            panel.cardPending = (d["pending"] as? Int ?? 0) > 0
+            if was, !panel.cardPending, state == .idle { panel.fadeLater() }
+        case "open": if let hash = d["hash"] as? String, hash.hasPrefix("#/agent/") { openFleet(hash) } // a helper in the strip
+        case "done": if d["end"] as? Bool == true, state == .speaking || state == .listening { endAfterIdle = true } // "that's all": after the goodbye plays
+        default: break
+        }
+    }
+
+    // ---------- conversations ----------
+    func endConversation() {
+        quietTimer?.invalidate()
+        speech.stop { _ in }
+        speech.optiSpeaking = false
+        endAfterIdle = false
+        panel.end() // the page posts /api/opti/end for its thread: music comes back
+        state = .idle
+        panel.fadeLater()
+    }
+    func armQuiet() { // two quiet minutes end a hands-free conversation
+        quietTimer?.invalidate()
+        quietTimer = Timer.scheduledTimer(withTimeInterval: 120, repeats: false) { [weak self] _ in self?.endConversation() }
+    }
+
+    // ---------- fleet ----------
+    func loadSettings() {
+        var req = URLRequest(url: base.appendingPathComponent("api/settings"))
+        req.setValue(key, forHTTPHeaderField: "x-fleet-key")
+        req.timeoutInterval = 5
+        URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
+            guard let data, let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.settings = PauseSettings(tapMs: j["mac_tap_ms"] as? Int ?? 300, pauseMs: j["mac_pause_ms"] as? Int ?? 2000,
+                                              thinkMs: j["mac_think_ms"] as? Int ?? 8000, silenceMs: j["mac_silence_ms"] as? Int ?? 10000)
+                self.speech.settings = self.settings
+            }
+        }.resume()
+    }
+    /// The Dock app (Safari "Add to Dock") if there is one, else the default browser.
+    func openFleet(_ hash: String) {
+        let dock = ["\(home.path)/Applications/Fleet.app", "/Applications/Fleet.app"].first { FileManager.default.fileExists(atPath: $0) }
+        let url = (dock != nil ? fleetURL! : base!).absoluteString + hash // the Dock app is signed in on the tailnet name; a plain browser on 127.0.0.1
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        p.arguments = dock.map { ["-a", $0, url] } ?? [url]
+        try? p.run()
+    }
+}
+
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory) // menu bar only, no Dock icon
+let shell = Shell()
+app.delegate = shell
+app.run()
