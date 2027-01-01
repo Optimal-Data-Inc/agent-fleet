@@ -214,5 +214,5 @@ export type Settings = {
   owner: string; cwd: string; ai_model: string;
   ai_order: Provider[]; ai_out: Partial<Record<Provider, { until: number; reason: string }>>
   docs_folders: string[]; docs_skip: string[]; docs_missing: string[]
-  mac_tap_ms: number; mac_pause_ms: number; mac_think_ms: number; mac_silence_ms: number
+  mac_tap_ms: number; mac_pause_ms: number; mac_think_ms: number; mac_silence_ms: number; mac_wake: boolean
 }

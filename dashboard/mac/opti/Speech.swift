@@ -42,7 +42,7 @@ func yield(to count: Int, speaking: Bool) -> Yield {
     if speaking { return count >= 2 ? .stop : count == 1 ? .pause : .ignore }
     return count >= 3 ? .stop : .ignore
 }
-private func words(_ s: String) -> [Substring] { s.split { !$0.isLetter && !$0.isNumber && $0 != "'" && $0 != "’" } }
+func words(_ s: String) -> [Substring] { s.split { !$0.isLetter && !$0.isNumber && $0 != "'" && $0 != "’" } }
 /// Which words of `heard` aren't her own voice coming back: her echo keeps her order, so what doesn't line up is you.
 func notHers(_ heard: String, over spoken: String) -> [Int] {
     let norm: (String) -> [String] = { words($0).map { $0.lowercased().replacing("’", with: "'") } }
@@ -59,6 +59,21 @@ func yours(_ heard: String, over spoken: String, past strays: Int = 0, kept: Str
     guard !new.isEmpty else { return "" }
     let past = min(strays, new.count - 1) // the recogniser took a word back: what is left still goes
     return [kept, stray(heard, over: spoken, first: past), String(heard[words(heard)[new[past]].startIndex...])].filter { !$0.isEmpty }.joined(separator: " ")
+}
+
+// "Hey Opti". Each name is one dictation wrote for "Opti" ("auntie", "apti", "OT", "Aunt TT") or another way to spell it.
+// Every entry is a way to wake her by accident: no ordinary words ("he often" is a common miss, and far too common a phrase).
+let optiNames = ["opti", "opty", "optie", "optee", "apti", "auntie", "aunty", "aunt tt", "ot"]
+private let named = "(?:\(optiNames.joined(separator: "|")))"
+private let wakePhrase = try! Regex("(?:^|[.!?…\\n])[\\s\\p{P}]*(?:hey|hay)[\\s\\p{P}]*\(named)(?![\\p{L}\\p{N}'’])[\\s\\p{P}]*").ignoresCase()
+/// What followed "Hey Opti" ("" when nothing did yet), or nil without it. Only at the start of `text` or of a sentence in it.
+func wakeMatch(_ text: String) -> String? {
+    (try? wakePhrase.firstMatch(in: text)).map { String(text[$0.range.upperBound...]) }
+}
+private let stopPhrase = try! Regex("(?:(?:hey |hay )?\(named) )?(?:please |can you |could you |okay |ok )*(?:stop listening|quit listening|don't listen|do not listen|mute yourself)(?: to me| now| for now| anymore| please| \(named))*")
+/// "Opti, stop listening" and nothing else. Her name is optional: dictation often drops it at the start of a sentence.
+func stopsListening(_ text: String) -> Bool {
+    (try? stopPhrase.wholeMatch(in: words(text.lowercased().replacing("’", with: "'")).joined(separator: " "))) != nil
 }
 
 final class Speech {
@@ -88,6 +103,8 @@ final class Speech {
     private var doubt: DispatchWorkItem?
     private var said: String { yours(heard, over: spoken, past: strays, kept: kept) }
     private var warnedOnDevice = false
+    private var feeder: (() -> Void)? // set while the wake listener's mic supplies the words; calling it closes that mic
+    var fed: Bool { feeder != nil }
     private var pending: (() -> Void)? // set while waiting for the final transcript; calling it delivers it
 
     /// Microphone and Speech Recognition, asked the first time. Calls back on the main thread.
@@ -116,17 +133,36 @@ final class Speech {
             engine.prepare()
             try engine.start()
         } catch { stopAll(); throw error }
-        if handsFree {
-            let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.tick() }
-            RunLoop.main.add(t, forMode: .common) // keeps ticking while a menu or drag holds the run loop
-            timer = t
-        }
+        if handsFree { startTicking() }
     }
+    private func startTicking() {
+        let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.tick() }
+        RunLoop.main.add(t, forMode: .common) // keeps ticking while a menu or drag holds the run loop
+        timer = t
+    }
+
+    /// "Hey Opti": the mic that heard it goes on hearing you until this turn ends, so no word falls between two mics.
+    func adopt(close: @escaping () -> Void) {
+        stopAll()
+        handsFree = true
+        heard = ""
+        lastWordsAt = Date()
+        feeder = close
+        startTicking()
+    }
+    func feed(_ text: String) { if fed { gotWords(text) } }
+    /// That mic died: open our own. Words already heard go at the pause first.
+    func feedLost() {
+        guard fed, pending == nil, said.isEmpty else { return }
+        do { try listenAgain() } catch { onError(error.localizedDescription) }
+    }
+    /// A fresh transcript for the next turn; after "Hey Opti" that is where our own, echo-cancelled mic takes over. A mic that failed is tried again.
+    private func listenAgain() throws { if fed || !engine.isRunning { try start(handsFree: true) } else { try beginTask() } }
 
     /// Hold released: close the mic, wait (up to 600 ms) for the final transcript, hand it over on main.
     func stop(_ done: @escaping (String) -> Void) {
         doubt?.cancel(); turn = .yours // nothing heard from here on may talk over her
-        guard task != nil else { return DispatchQueue.main.async { done("") } }
+        guard task != nil else { stopAll(); return DispatchQueue.main.async { done("") } }
         awaitFinal(closeMic: true) { [self] text in
             done(text)
             heard = ""
@@ -138,7 +174,7 @@ final class Speech {
     func forceTurnEnd() {
         guard handsFree else { return }
         awaitFinal(closeMic: false) { [self] text in
-            do { try beginTask() } catch { onError(error.localizedDescription) }
+            do { try listenAgain() } catch { onError(error.localizedDescription) }
             if !text.isEmpty { onTurnEnd(text) }
         }
     }
@@ -221,7 +257,7 @@ final class Speech {
     func finished() {
         guard handsFree, turn != .yours else { return }
         release()
-        do { try beginTask() } catch { onError(error.localizedDescription) }
+        do { try listenAgain() } catch { onError(error.localizedDescription) }
         turn = .yours; spoken = ""
     }
     func interrupt() {
@@ -266,12 +302,13 @@ final class Speech {
     }
 
     private func endTurn(_ text: String) {
-        do { try beginTask() } catch { onError(error.localizedDescription) } // a fresh transcript for the next turn; the engine keeps running
+        do { try listenAgain() } catch { onError(error.localizedDescription) } // the engine keeps running
         if !text.isEmpty { onTurnEnd(text) }
     }
 
     private func stopAll() {
         timer?.invalidate(); timer = nil
+        let close = feeder; feeder = nil; close?()
         let p = pending; pending = nil; p?()
         release(); turn = .yours; spoken = ""; kept = ""; strays = 0
         task?.cancel(); task = nil

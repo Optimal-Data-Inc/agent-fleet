@@ -11,8 +11,8 @@
   <key>LSMinimumSystemVersion</key><string>26.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>Opti listens while you hold ⌃⌥Space or during a hands-free conversation.</string>
-  <key>NSSpeechRecognitionUsageDescription</key><string>Opti turns what you say into text on this Mac.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Opti keeps the microphone open to hear “Hey Opti”. Until you say it, hold ⌃⌥Space or start a conversation, what it hears stays on this Mac and isn’t kept. Mute it from the menu bar.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Opti listens for “Hey Opti” and turns what you say into text, on this Mac. Nothing is sent to Opti until you say it or start talking to Opti yourself.</string>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict>
 </plist>

@@ -985,6 +985,7 @@ const routes: [string, RegExp, Route][] = [
     if (['sonnet', 'haiku', 'opus'].includes(b.ai_model)) patch.ai_model = b.ai_model
     const macMin = { mac_tap_ms: 100, mac_pause_ms: 500, mac_silence_ms: 1000, mac_think_ms: 0 } // a 0 ms pause would end every turn at once
     for (const k of Object.keys(MAC_DEFAULTS) as (keyof typeof MAC_DEFAULTS)[]) if (Number.isInteger(b[k]) && b[k] >= macMin[k] && b[k] <= 60_000) patch[k] = b[k]
+    if (typeof b.mac_wake === 'boolean') patch.mac_wake = b.mac_wake
     const paths = (v: unknown) => Array.isArray(v) && v.length <= 50 ? v.filter(x => typeof x === 'string' && x.trim() && x.length <= 1000).map(x => x.trim().replace(/^~(?=\/|$)/, homedir())) : null
     const folders = paths(b.docs_folders)
     if (folders) {

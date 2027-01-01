@@ -1328,7 +1328,7 @@ OLD_HOTKEY = 'com.wgrazz.fleet-hotkey'
 
 
 def mac_app(action):
-    """Opti.app: hold ⌃⌥Space to talk, tap for a conversation, Opti in the menu bar. Replaces the old hotkey helper."""
+    """Opti.app: hold ⌃⌥Space to talk, tap or say "Hey Opti" for a conversation, Opti in the menu bar. Replaces the old hotkey helper."""
     import plistlib
     domain = f'gui/{os.getuid()}'
     plist = f'{HOME}/Library/LaunchAgents/{APP_LABEL}.plist'
@@ -1360,7 +1360,7 @@ def mac_app(action):
                        'KeepAlive': {'SuccessfulExit': False},
                        'StandardErrorPath': f'{FLEET_DIR}/opti-app.log'}, f)
     subprocess.run(['launchctl', 'bootstrap', domain, plist], check=True)
-    print('⌃⌥Space: hold to talk to Opti, tap for a conversation. Opti is in your menu bar (allow Microphone and Speech Recognition when asked).')
+    print('⌃⌥Space: hold to talk to Opti, tap or say “Hey Opti” for a conversation. Opti is in your menu bar (allow Microphone and Speech Recognition when asked).')
 
 
 FLEET_APP = f'{HOME}/Applications/Fleet.app'

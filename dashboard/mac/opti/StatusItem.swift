@@ -2,6 +2,9 @@
 import AppKit
 
 final class StatusItem: NSObject, NSMenuDelegate {
+    enum Mic: Equatable { case off, waiting(String), listening, muted, talking } // off: the "Hey Opti" setting; waiting: on, but not hearing yet and why
+    var mic = Mic.off { didSet { if mic != oldValue { render() } } }
+    var onMute: () -> Void = {} // toggles
     var onTalk: () -> Void = {}
     var openFleet: (String) -> Void = { _ in } // hash, e.g. "#/agent/importer"
     var hotkeyTaken = false { didSet { render() } }
@@ -20,7 +23,6 @@ final class StatusItem: NSObject, NSMenuDelegate {
         self.base = base
         self.key = key
         super.init()
-        item.button?.image = NSImage(systemSymbolName: "waveform.circle", accessibilityDescription: "Opti")
         item.button?.imagePosition = .imageLeading
         render()
         poll()
@@ -30,14 +32,28 @@ final class StatusItem: NSObject, NSMenuDelegate {
     private func render() {
         item.button?.title = needs.isEmpty ? "" : " \(needs.count)"
         item.button?.appearsDisabled = hotkeyTaken || !reachable || rejected || note != nil
-        item.button?.toolTip = needs.isEmpty ? "Opti" : "Opti: \(needs.count) agent\(needs.count == 1 ? "" : "s") need you"
+        let (symbol, mood) = switch mic {
+        case .off: ("waveform.circle", "")
+        case .waiting(let why): ("waveform.circle", "“Hey Opti” isn't listening: \(why)")
+        case .listening: ("mic.circle", "Listening for “Hey Opti”")
+        case .muted: ("mic.slash.circle", "“Hey Opti” is muted")
+        case .talking: ("mic.circle.fill", "In a conversation")
+        }
+        item.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: mood.isEmpty ? "Opti" : "Opti: \(mood)")
+        item.button?.toolTip = [needs.isEmpty ? "Opti" : "Opti: \(needs.count) agent\(needs.count == 1 ? "" : "s") need you", mood].filter { !$0.isEmpty }.joined(separator: "\n")
         if open { return } // menuDidClose rebuilds
         let m = NSMenu()
         if let note { m.addItem(withTitle: note, action: nil, keyEquivalent: "") }
         if rejected { m.addItem(withTitle: "Fleet rejected the key (run fleet mac app install)", action: nil, keyEquivalent: "") }
         if hotkeyTaken { m.addItem(withTitle: "⌃⌥Space is taken by another app", action: nil, keyEquivalent: "") }
         if !reachable { m.addItem(withTitle: "Fleet is not running", action: nil, keyEquivalent: "") }
+        if !mood.isEmpty { m.addItem(withTitle: mood, action: nil, keyEquivalent: "") }
         add(m, "Talk", #selector(talk))
+        switch mic {
+        case .listening, .waiting: add(m, "Mute “Hey Opti”", #selector(mute))
+        case .muted: add(m, "Unmute “Hey Opti”", #selector(mute))
+        case .off, .talking: break
+        }
         if !needs.isEmpty {
             m.addItem(.separator())
             for name in needs { add(m, "\(name) needs you", #selector(openAgent(_:))).representedObject = name }
@@ -57,6 +73,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
         return i
     }
     @objc private func talk() { onTalk() }
+    @objc private func mute() { onMute() }
     @objc private func openAll() { openFleet("#/") }
     @objc private func openAgent(_ i: NSMenuItem) {
         let name = (i.representedObject as? String ?? "").addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ""

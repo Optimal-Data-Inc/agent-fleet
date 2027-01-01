@@ -42,6 +42,26 @@ import Foundation
         precondition(yield(to: 2, speaking: true) == .stop)
         precondition(yield(to: 2, speaking: false) == .ignore, "silently working: two words don't stop her")
         precondition(yield(to: 3, speaking: false) == .stop)
+
+        precondition(wakeMatch("Hey Opti") == "", "the phrase alone")
+        precondition(wakeMatch("Hey Opti, what's the weather at six?") == "what's the weather at six?", "one breath, his wording untouched")
+        precondition(wakeMatch("hey opti open flow") == "open flow")
+        precondition(wakeMatch("See you later. Hey Opti, open Flow.") == "open Flow.", "after a sentence break")
+        precondition(wakeMatch("Hey… Opti") == "", "a pause inside the phrase")
+        for said in ["Hey auntie, how are the agents", "Hey Apti how are the agents", "hey OT how are the agents", "Hey Aunt TT, how are the agents", "Hay Optie how are the agents"] {
+            precondition(wakeMatch(said) == "how are the agents", "dictation's spelling: \(said)")
+        }
+        precondition(wakeMatch("Hey Opti tell it hey opti works") == "tell it hey opti works", "the first one counts")
+        for said in ["", "hey", "Opti", "opti open flow", "option", "hey option two", "optimal data", "hey optimal data", "hey optimist", "hey optic", "hey other one", "hey aunt Tina", "hey Opti's broken",
+                     "I asked hey opti yesterday", "they opti", "he often what's the weather", "hey there", "play OT"] {
+            precondition(wakeMatch(said) == nil, "must not wake her: \(said)")
+        }
+        for said in ["Opti, stop listening", "Hey Opti, stop listening.", "Opti please stop listening", "Stop listening, Opti", "Opti don’t listen to me", "Auntie, stop listening now", "Stop listening."] {
+            precondition(stopsListening(said), said)
+        }
+        for said in ["", "Opti", "Opti, stop", "Opti stop listening to the radio and call him", "I told Opti stop listening", "optimal, stop listening", "the option is to stop listening to the radio", "stop listening to agents that are done"] {
+            precondition(!stopsListening(said), said)
+        }
         print("ok")
     }
 }

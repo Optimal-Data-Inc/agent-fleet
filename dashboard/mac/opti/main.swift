@@ -1,4 +1,4 @@
-// Opti.app: hold ⌃⌥Space to talk to Opti, tap it for a hands-free conversation. The turn itself runs in the dashboard's
+// Opti.app: hold ⌃⌥Space to talk to Opti, tap it or say "Hey Opti" for a hands-free conversation. The turn itself runs in the dashboard's
 // #/hud page inside the panel; this app is the hotkey, the mic, on-device speech and the window.
 // Spec: docs/specs/2026-11-08-opti-mac-design.md. Built and installed by `fleet mac app install`.
 import AppKit
@@ -10,11 +10,16 @@ let config = try? JSONDecoder().decode(Config.self, from: Data(contentsOf: fleet
 
 final class Shell: NSObject, NSApplicationDelegate {
     enum State { case idle, holding, sending, listening, speaking } // listening/speaking: a hands-free conversation
-    var state = State.idle
+    var state = State.idle { didSet { tendWake() } }
     var pressedAt = Date()
     var endAfterIdle = false
     let hotkey = Hotkey()
     let speech = Speech()
+    let wake = Wake()
+    var wakeOn = false // the setting; off until it is read, in case you turned it off
+    var muted = UserDefaults.standard.bool(forKey: "muted") { didSet { UserDefaults.standard.set(muted, forKey: "muted"); tendWake() } }
+    var asking = false
+    var allowed: Bool? // Microphone and Speech Recognition; nil until asked
     var panel: Panel!
     var status: StatusItem!
     var notify: Notify!
@@ -37,6 +42,7 @@ final class Shell: NSObject, NSApplicationDelegate {
         panel.onMessage = { [weak self] t, d in self?.fromPage(t, d) }
         status = StatusItem(base: base, key: key)
         status.onTalk = { [weak self] in self?.tapped() }
+        status.onMute = { [weak self] in self?.muted.toggle() }
         status.openFleet = { [weak self] hash in self?.openFleet(hash) }
         status.hotkeyTaken = !hotkey.register()
         notify = Notify()
@@ -49,7 +55,52 @@ final class Shell: NSObject, NSApplicationDelegate {
         speech.onHold = { [weak self] in self?.panel.hold() }
         speech.onRelease = { [weak self] in self?.panel.release() }
         speech.onError = { [weak self] m in self?.panel.note(m) }
+        wake.onWake = { [weak self] rest in self?.woken(rest) }
+        wake.onWords = { [weak self] t in self?.speech.feed(t) }
+        wake.onLost = { [weak self] in self?.speech.feedLost() }
+        wake.onMute = { [weak self] said in self?.mute(said) }
+        wake.onChange = { [weak self] in self?.showMic() }
         loadSettings()
+        Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.loadSettings() } // turning "Hey Opti" off must reach a Mac nobody is touching
+    }
+
+    // ---------- "Hey Opti" ----------
+    /// The wake listener runs exactly while nothing else uses the mic, the setting is on and it isn't muted.
+    func tendWake() {
+        guard status != nil else { return }
+        if wakeOn, !muted, state == .idle {
+            if !wake.wanted, !asking {
+                asking = true
+                Speech.authorized { [weak self] ok in
+                    guard let self else { return }
+                    asking = false
+                    allowed = ok
+                    if ok, wakeOn, !muted, state == .idle { wake.start() }
+                    showMic()
+                }
+            }
+        } else if !speech.fed { wake.stop() } // fed: its mic is still hearing your first turn, and Speech closes it
+        showMic()
+    }
+    func showMic() {
+        status.mic = state != .idle ? .talking : !wakeOn ? .off : muted ? .muted : wake.listening ? .listening
+            : .waiting(allowed == false ? "allow Microphone and Speech Recognition in System Settings" : wake.problem ?? "starting")
+    }
+    func woken(_ rest: String) {
+        guard state == .idle else { return }
+        loadSettings()
+        panel.stop(); panel.show(); panel.listen()
+        speech.adopt { [weak self] in self?.wake.stop() }
+        state = .listening
+        armQuiet()
+        speech.feed(rest)
+    }
+    /// "Opti, stop listening", said to the wake listener or in a conversation.
+    func mute(_ said: String) {
+        muted = true
+        panel.show(); panel.listen(); panel.partial(said)
+        panel.note("Muted. ⌃⌥Space still works; “Hey Opti” is back on from the menu bar.")
+        if state == .idle { panel.fadeLater() } else { endConversation() }
     }
 
     // ---------- the key ----------
@@ -79,6 +130,7 @@ final class Shell: NSObject, NSApplicationDelegate {
                 speech.stop { [weak self] said in // waits for the recognizer's final words, so a quick release loses nothing
                     guard let self, self.state == .sending else { return }
                     if said.isEmpty { self.state = .idle; self.panel.note("Didn't catch that"); self.panel.fadeLater(2) }
+                    else if stopsListening(said) { self.mute(said) }
                     else { self.panel.say(said) }
                 }
             }
@@ -118,6 +170,7 @@ final class Shell: NSObject, NSApplicationDelegate {
     }
     func turnEnded(_ said: String) { // hands-free: the pause rule or "go ahead"
         guard state == .listening else { return }
+        if stopsListening(said) { return mute(said) }
         state = .speaking
         quietTimer?.invalidate()
         speech.sent()
@@ -178,6 +231,8 @@ final class Shell: NSObject, NSApplicationDelegate {
                 self.settings = PauseSettings(tapMs: j["mac_tap_ms"] as? Int ?? 300, pauseMs: j["mac_pause_ms"] as? Int ?? 2000,
                                               thinkMs: j["mac_think_ms"] as? Int ?? 8000, silenceMs: j["mac_silence_ms"] as? Int ?? 10000)
                 self.speech.settings = self.settings
+                self.wakeOn = j["mac_wake"] as? Bool ?? true
+                self.tendWake()
             }
         }.resume()
     }

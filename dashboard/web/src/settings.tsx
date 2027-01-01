@@ -160,7 +160,10 @@ export function SettingsPage({ section, usage, push, onBack, onError }: { sectio
           </div>
         </Section>
 
-        <Section title="Opti on Mac" hint={<>Hold ⌃⌥Space to talk, tap it for a conversation (<code>fleet mac app install</code>). Pause: silence that ends your turn. Thinking: extra wait when you trail off on a word like “and” or “so”. Ceiling: send anyway after this long.</>}>
+        <Section title="Opti on Mac" hint={<>Hold ⌃⌥Space to talk, tap it or say “Hey Opti” for a conversation (<code>fleet mac app install</code>). She listens for the phrase on your Mac and sends nothing until she hears it; mute her from the menu bar. Pause: silence that ends your turn. Thinking: extra wait when you trail off on a word like “and” or “so”. Ceiling: send anyway after this long.</>}>
+          <div className="set-row">
+            <label className="check"><input type="checkbox" checked={s.mac_wake} onChange={e => save({ mac_wake: e.target.checked })} />Listen for “Hey Opti”</label>
+          </div>
           <div className="form-row">
             <label>Tap (ms)<input type="number" min={100} max={1000} step={50} key={s.mac_tap_ms} defaultValue={s.mac_tap_ms} onBlur={e => saveMs('mac_tap_ms', e.target.value, 100, 1000, 1)} /></label>
             <label>Pause (s)<input type="number" min={0.5} max={10} step={0.5} key={s.mac_pause_ms} defaultValue={s.mac_pause_ms / 1000} onBlur={e => saveMs('mac_pause_ms', e.target.value, 0.5, 10, 1000)} /></label>
