@@ -169,12 +169,15 @@ describe('a voice turn', () => {
     expect(L.messages(thread_id).slice(-2).map(m => m.text)).toEqual([ramble + 'a', line]) // what he said is kept
   })
 
-  it('a typed message keeps its limit', async () => {
-    optiDeps.brain = async () => ({ text: '', usd: 0 })
-    const thread_id = L.newThread().id
-    expect((await post({ text: 'a'.repeat(2000), thread_id })).status).toBe(200)
-    const r = await post({ text: 'a'.repeat(2001), thread_id })
-    expect([r.status, await r.text()]).toEqual([400, expect.stringContaining("didn't catch that")])
+  it('takes a big typed message whole, and says so when it is too long', async () => {
+    const heard: string[] = []
+    optiDeps.brain = async o => { heard.push(o.said); return { text: '', usd: 0 } }
+    const thread_id = L.newThread().id, pasted = 'a'.repeat(100_000)
+    await sent(await post({ text: pasted, thread_id }))
+    const r = await post({ text: pasted + 'a', thread_id })
+    expect(r.status).toBe(200)
+    expect((await sent(r)).at(-1)).toMatchObject({ type: 'done', text: 'That was too long for me, send it in two parts.' })
+    expect(heard).toEqual([pasted])
   })
 
   it('talking over her again and again: each turn sees everything said before it', async () => {

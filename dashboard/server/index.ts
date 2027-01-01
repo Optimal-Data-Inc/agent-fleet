@@ -414,6 +414,7 @@ async function settle(p: L.Proposal, approve: boolean, turn = Date.now()) {
 type OptiOpts = { threadId?: number; device?: string; voice?: boolean; interrupts?: boolean; followup?: boolean; speak?: boolean }
 
 const VOICE_MAX = 12_000 // characters in one spoken turn, about 15 minutes of talking
+const TYPED_MAX = 100_000 // and in one typed or pasted, as for a message to an agent
 
 /** What a test swaps out: the brain, what she says of a helper, and the voice engine. */
 export const optiDeps: { brain: typeof brain; report: typeof helperReport; synth?: (text: string, v: Voice) => Promise<string>; tidy: typeof tidyDraft; needs: typeof agentNeeds } = { brain, report: helperReport, tidy: tidyDraft, needs: agentNeeds }
@@ -727,7 +728,7 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
   const desk = opts.voice ? voiceDesk({ t, said, opts, signal, did, out, begin, saidSoFar: () => partial, judge, show, act }) : undefined
   let heardByDesk = false // it said all there is to say
 
-  if (opts.voice && said.length > VOICE_MAX) return forHer ? say('That was too long for me, say it in two parts.') : ignore()
+  if (said.length > (opts.voice ? VOICE_MAX : TYPED_MAX)) return forHer ? say(`That was too long for me, ${opts.voice ? 'say' : 'send'} it in two parts.`) : ignore()
 
   // "yes" / "no" answers whatever is waiting for approval in this conversation
   // a helper's card can arrive while you are on something else, so a bare "yes" counts for it only if it came with her last message. In Flow too: there it may be for the agent that is up
@@ -1405,7 +1406,7 @@ const routes: [string, RegExp, Route][] = [
   }],
   ['POST', /^\/api\/(?:opti|jarvis)$/, async req => {
     const b = await body(req)
-    const said = str(b.text, 2000).trim()
+    const said = str(b.text, Infinity).trim()
     if (!said) throw new HttpError(400, "didn't catch that")
     return runCollected(said, { threadId: typeof b.thread_id === 'number' ? b.thread_id : undefined })
   }],
@@ -1944,7 +1945,7 @@ export const server = createServer(async (req, res) => {
     if (url.pathname === '/api/opti/turn' && req.method === 'POST') {
       const b = await body(req)
       const voice = b.voice === true, asked = typeof b.thread_id === 'number' ? b.thread_id : undefined
-      const said = str(b.text, voice ? Infinity : 2000).trim() // a spoken turn over VOICE_MAX gets a spoken answer
+      const said = str(b.text, Infinity).trim() // one that is too long gets told so in her reply
       if (!said) throw new HttpError(400, "didn't catch that")
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' })
       res.flushHeaders()

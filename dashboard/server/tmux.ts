@@ -64,7 +64,10 @@ export async function scrollPane(name: string, dir: 'up' | 'down') {
 
 // Text goes in as a bracketed paste so multi-line replies land as one message, then Enter submits it.
 export async function sendText(name: string, text: string) {
-  await tmux('set-buffer', '-b', 'fleet-reply', '--', text)
+  const load = execFileP('tmux', ['-u', 'load-buffer', '-b', 'fleet-reply', '-']) // on stdin: tmux refuses a command over about 16 KB
+  load.child.stdin!.on('error', () => {}) // it quit before reading: `load` says why
+  load.child.stdin!.end(text)
+  await load
   await tmux('paste-buffer', '-p', '-d', '-b', 'fleet-reply', '-t', target(name))
   await tmux('send-keys', '-t', target(name), 'Enter')
 }
