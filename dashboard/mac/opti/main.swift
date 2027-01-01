@@ -18,6 +18,8 @@ final class Shell: NSObject, NSApplicationDelegate {
     let hotkey = Hotkey()
     let speech = Speech()
     let wake = Wake()
+    let hands = Hands()
+    var thread: Int? // the conversation whose Flow a swipe moves
     var wakeOn = false // the setting; off until it is read, in case you turned it off
     var muted = UserDefaults.standard.bool(forKey: "muted") { didSet { UserDefaults.standard.set(muted, forKey: "muted"); tendWake() } }
     var asking = false
@@ -61,6 +63,11 @@ final class Shell: NSObject, NSApplicationDelegate {
         wake.onWords = { [weak self] t in self?.speech.feed(t) }
         wake.onLost = { [weak self] in self?.speech.feedLost() }
         wake.onMute = { [weak self] said in self?.mute(said) }
+        wake.onCamera = { [weak self] on in self?.camera(on) }
+        status.onGestures = { [weak self] in if let self { camera(!hands.on) } }
+        hands.onChange = { [weak self] in if let self { status.camera = hands.on } }
+        hands.onProblem = { [weak self] m, link in self?.tell(m, link: link) }
+        hands.onSwipe = { [weak self] s in self?.swiped(s) }
         wake.onChange = { [weak self] in self?.showMic() }
         loadSettings()
         Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.loadSettings() } // turning "Hey Opti" off must reach a Mac nobody is touching
@@ -106,6 +113,25 @@ final class Shell: NSObject, NSApplicationDelegate {
         if state == .idle { panel.fadeLater() } else { endConversation() }
     }
 
+    // ---------- gestures: they only move the screen ----------
+    func camera(_ on: Bool) {
+        if on { hands.start() } else { hands.stop() } // the ✋ in the menu bar is the answer
+    }
+    func tell(_ text: String, link: String?) {
+        if state == .idle { panel.show() }
+        panel.note(text, link: link)
+        if state == .idle { panel.fadeLater(20) } // time to read what to allow
+    }
+    func swiped(_ s: Swipe) {
+        guard let thread else { return }
+        var req = URLRequest(url: base.appendingPathComponent("api/opti/flow"))
+        req.httpMethod = "POST"
+        req.setValue(key, forHTTPHeaderField: "x-fleet-key")
+        req.setValue("application/json", forHTTPHeaderField: "content-type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["thread_id": thread, "move": s.rawValue])
+        URLSession.shared.dataTask(with: req).resume() // the server moves Fleet's screen; with no Flow open it refuses, and nothing happens
+    }
+
     // ---------- the key ----------
     func pressed() {
         pressedAt = Date()
@@ -134,6 +160,7 @@ final class Shell: NSObject, NSApplicationDelegate {
                     guard let self, self.state == .sending else { return }
                     if said.isEmpty { self.state = .idle; self.panel.note("Didn't catch that"); self.panel.fadeLater(2) }
                     else if stopsListening(said) { self.mute(said) }
+                    else if let on = cameraSwitch(said) { self.state = .idle; self.panel.partial(said); self.panel.fadeLater(); self.camera(on) }
                     else { self.panel.say(said) }
                 }
             }
@@ -174,6 +201,7 @@ final class Shell: NSObject, NSApplicationDelegate {
     func turnEnded(_ said: String) { // hands-free: the pause rule or "go ahead"
         guard state == .listening else { return }
         if stopsListening(said) { return mute(said) }
+        if let on = cameraSwitch(said) { armQuiet(); return camera(on) }
         var said = said
         if followup, let rest = wakeMatch(said) { // "Hey Opti" again: for her, whatever came before it
             followup = false
@@ -197,7 +225,7 @@ final class Shell: NSObject, NSApplicationDelegate {
     // ---------- the page ----------
     func fromPage(_ type: String, _ d: [String: Any]) {
         switch type {
-        case "start": speech.started()
+        case "start": speech.started(); thread = d["thread"] as? Int
         case "speaking": speech.speaking(d["text"] as? String ?? "") // one sentence, as it is queued
         case "quiet": speech.quiet()
         case "idle", "error":

@@ -8,6 +8,7 @@ final class Wake {
     var onWake: (String) -> Void = { _ in }  // the phrase, and what followed it so far
     var onWords: (String) -> Void = { _ in } // after the phrase: everything since it, as it grows
     var onMute: (String) -> Void = { _ in }  // "Opti, stop listening"
+    var onCamera: (Bool) -> Void = { _ in }  // "Opti, camera on" or "camera off"
     var onLost: () -> Void = {}              // the recogniser died after the phrase: no more words come from here
     var onChange: () -> Void = {}            // `listening` or `problem` changed
     private(set) var listening = false
@@ -130,6 +131,7 @@ final class Wake {
         text = now
         if awake { return onWords(wakeMatch(now) ?? words(now).dropFirst(skip).first.map { String(now[$0.startIndex...]) } ?? "") }
         if final, stopsListening(now) { return onMute(now) }
+        if final, let on = cameraSwitch(now, byName: true) { return onCamera(on) }
         if let rest = wakeMatch(now) {
             if rest.isEmpty, !final { if grew { settle(after: 0.5) }; return } // "optimal" reads "Opti" for a moment while it is being said
             awake = true; cut = .positiveInfinity

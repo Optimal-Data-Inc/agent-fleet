@@ -5,6 +5,8 @@ final class StatusItem: NSObject, NSMenuDelegate {
     enum Mic: Equatable { case off, waiting(String), listening, muted, talking } // off: the "Hey Opti" setting; waiting: on, but not hearing yet and why
     var mic = Mic.off { didSet { if mic != oldValue { render() } } }
     var onMute: () -> Void = {} // toggles
+    var camera = false { didSet { if camera != oldValue { render() } } } // on, for hand gestures
+    var onGestures: () -> Void = {} // toggles
     var onTalk: () -> Void = {}
     var openFleet: (String) -> Void = { _ in } // hash, e.g. "#/agent/importer"
     var hotkeyTaken = false { didSet { render() } }
@@ -30,7 +32,8 @@ final class StatusItem: NSObject, NSMenuDelegate {
     }
 
     private func render() {
-        item.button?.title = needs.isEmpty ? "" : " \(needs.count)"
+        let cameraOn = "The camera is on, for gestures"
+        item.button?.title = (camera ? " ✋" : "") + (needs.isEmpty ? "" : " \(needs.count)")
         item.button?.appearsDisabled = hotkeyTaken || !reachable || rejected || note != nil
         let (symbol, mood) = switch mic {
         case .off: ("waveform.circle", "")
@@ -40,7 +43,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
         case .talking: ("mic.circle.fill", "In a conversation")
         }
         item.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: mood.isEmpty ? "Opti" : "Opti: \(mood)")
-        item.button?.toolTip = [needs.isEmpty ? "Opti" : "Opti: \(needs.count) agent\(needs.count == 1 ? "" : "s") need you", mood].filter { !$0.isEmpty }.joined(separator: "\n")
+        item.button?.toolTip = [needs.isEmpty ? "Opti" : "Opti: \(needs.count) agent\(needs.count == 1 ? "" : "s") need you", mood, camera ? cameraOn : ""].filter { !$0.isEmpty }.joined(separator: "\n")
         if open { return } // menuDidClose rebuilds
         let m = NSMenu()
         if let note { m.addItem(withTitle: note, action: nil, keyEquivalent: "") }
@@ -48,7 +51,9 @@ final class StatusItem: NSObject, NSMenuDelegate {
         if hotkeyTaken { m.addItem(withTitle: "⌃⌥Space is taken by another app", action: nil, keyEquivalent: "") }
         if !reachable { m.addItem(withTitle: "Fleet is not running", action: nil, keyEquivalent: "") }
         if !mood.isEmpty { m.addItem(withTitle: mood, action: nil, keyEquivalent: "") }
+        if camera { m.addItem(withTitle: cameraOn, action: nil, keyEquivalent: "") }
         add(m, "Talk", #selector(talk))
+        add(m, "Gestures", #selector(gestures)).state = camera ? .on : .off
         switch mic {
         case .listening, .waiting: add(m, "Mute “Hey Opti”", #selector(mute))
         case .muted: add(m, "Unmute “Hey Opti”", #selector(mute))
@@ -74,6 +79,7 @@ final class StatusItem: NSObject, NSMenuDelegate {
     }
     @objc private func talk() { onTalk() }
     @objc private func mute() { onMute() }
+    @objc private func gestures() { onGestures() }
     @objc private func openAll() { openFleet("#/") }
     @objc private func openAgent(_ i: NSMenuItem) {
         let name = (i.representedObject as? String ?? "").addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ""

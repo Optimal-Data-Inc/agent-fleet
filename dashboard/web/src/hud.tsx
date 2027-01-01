@@ -69,7 +69,7 @@ export function Hud() {
     player.onQuiet = () => { if (!ac.signal.aborted) post('quiet') }
     try {
       await runTurn(text, { threadId: thread.current, device: 'mac', voice: true, interrupts, followup: !!followup }, {
-        start: id => { thread.current = id; judging.current = false; setReply(''); post('start') },
+        start: id => { thread.current = id; judging.current = false; setReply(''); post('start', { thread: id }) },
         text: t => { setWork(null); setReply(r => r + t) },
         working: l => setWork(w => ({ label: l, since: w?.since ?? Date.now() })),
         audio: (url, t) => { post('speaking', { text: t }); player.enqueue(url, t) },

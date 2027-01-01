@@ -1348,6 +1348,8 @@ def mac(args):
         r = subprocess.run(['open', '-a', FLEET_APP, f'fleet://{a.path}'] if native_app() else ['open', f'http://127.0.0.1:{config()["port"]}/#/{a.path}'], capture_output=True, text=True)
         return print('Opened.') if not r.returncode else sys.exit("Couldn't open Fleet.")
     if a.cmd == 'window':
+        if re.search(r'["\\\x00-\x1f\x7f]', a.app):  # it goes inside an AppleScript string
+            sys.exit(f'Not an app name: {a.app!r}')
         target = f'process "{a.app}"' if a.app else 'first process whose frontmost is true'
         box = {'left': '{0, 25}, {w / 2, h - 25}', 'right': '{w / 2, 25}, {w / 2, h - 25}', 'full': '{0, 25}, {w, h - 25}', 'center': '{w / 6, 60}, {w * 2 / 3, h - 120}'}[a.where]
         pos, size = box.split('}, {')
@@ -1701,6 +1703,10 @@ def selftest():
         assert said('music', 'play', 'spotify:track:2sFepQNyl1WjpROruP8bJ0') == 'Playing.' and len(ran) == 1
         for uri in ('spotify:x" & do shell script "id', 'spotify:track:1\n', 'Housewife'):
             assert said('music', 'play', uri).startswith('refused') and not ran, uri
+        assert said('window', 'left', "Xcode 27's (β)") == "Moved the Xcode 27's (β) window left." and len(ran) == 1
+        assert said('window', 'left').startswith('Moved the front') and len(ran) == 1
+        for name in ('x" to quit\ntell process "y', 'a\\', 'a\nb'):
+            assert said('window', 'left', name).startswith('refused') and not ran, name
         assert said('music', 'volume', 'up') == 'Spotify volume 100.' and said('music', 'volume', 'down') == 'Spotify volume 85.'
         uid, entry = 'UC' + 'a' * 22, b'<feed xmlns="http://www.w3.org/2005/Atom"><title>Videos</title>%s</feed>' % (b'<entry><title>%s</title><link href="https://www.youtube.com/watch?v=1"/><author><name>Lud</name></author><published>2026-12-23T06:40:23+00:00</published></entry>' * 2)
         feeds['https://www.youtube.com/@lud'] = b'<link href="https://www.youtube.com/feeds/videos.xml?channel_id=%s">' % uid.encode()

@@ -267,6 +267,10 @@ shows what it needs, and `fleet role NAME answer N TEXT`, `tell TEXT` and `run` 
   only if what she hears is for her; the same goes for words that cut in while she is talking. A panel under the
   menu bar shows the turn, and the menu-bar icon shows how many agents need you (`fleet mac app install`, needs
   macOS 26). Settings → **Opti on Mac** tunes how long Opti waits when you pause mid-thought.
+- **Hand gestures**, for reading with one hand busy: say “Opti, camera on” (or pick Gestures in the menu-bar menu), then
+  pinch the air and drag to scroll whatever is under the pointer, or swipe an open hand left for the next agent in a
+  voice Flow and right for the one before. The camera is off until you ask, a ✋ shows while it is on, no picture leaves
+  the Mac, and gestures never send or approve anything. macOS asks to allow the camera and controlling the Mac.
 - Fleet's alerts (an agent needs you, a role's brief, a scheduled routine) also arrive as Mac notifications; click
   one to open Fleet there. Allow notifications for Opti when macOS asks. If Fleet's Dock app also has web push on,
   you'll see each alert twice; turn one off.

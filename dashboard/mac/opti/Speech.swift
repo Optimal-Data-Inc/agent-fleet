@@ -85,6 +85,17 @@ private let stopPhrase = try! Regex("(?:(?:hey |hay )?\(named) )?(?:please |can 
 func stopsListening(_ text: String) -> Bool {
     (try? stopPhrase.wholeMatch(in: words(text.lowercased().replacing("’", with: "'")).joined(separator: " "))) != nil
 }
+private let cameraPhrase: Regex<AnyRegexOutput> = {
+    let it = "(?:the |my )?(?:camera|hand gestures?|gestures?)"
+    return try! Regex("((?:hey |hay )?\(named) )?(?:please |can you |could you |okay |ok )*(?:(?:turn |switch )?\(it) (on|off)|(?:turn|switch) (on|off) \(it))(?: please| now| for me| \(named))*")
+}()
+/// "Opti, camera on" (true) or "camera off" (false) and nothing else. `byName`: overheard outside a conversation, where turning it on needs her name.
+func cameraSwitch(_ text: String, byName: Bool = false) -> Bool? {
+    let said = words(text.lowercased().replacing("’", with: "'")).joined(separator: " ")
+    guard let m = try? cameraPhrase.wholeMatch(in: said), let way = m[2].substring ?? m[3].substring else { return nil }
+    if way == "off" { return false }
+    return byName && m[1].substring == nil && !optiNames.contains { said.hasSuffix(" " + $0) } ? nil : true
+}
 
 final class Speech {
     enum Turn { case yours, thinking, speaking }
