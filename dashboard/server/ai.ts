@@ -20,8 +20,9 @@ export const SCREENS = ['flow', 'agents', 'ideas', 'opti', 'team', 'docs', 'chec
 
 type Schema = Record<string, unknown>
 // history: the conversation so far as text, for Codex or Cursor picking up a Claude conversation they can't resume
+// connectors: the owner's connectors are there too, though only what `tools` and `allow` name can run
 // writeDir: where a Team role may write, for Fleet's tool bridge (Claude gets the same rule through `allow`)
-type AskOpts = { tools?: string[]; allow?: string[]; deny?: string[]; addDirs?: string[]; timeoutMs?: number; cwd?: string; feature?: string; resume?: string; persist?: boolean; model?: string; budgetUsd?: number; history?: string; writeDir?: string; operator?: boolean; signal?: AbortSignal }
+type AskOpts = { tools?: string[]; allow?: string[]; deny?: string[]; addDirs?: string[]; timeoutMs?: number; cwd?: string; feature?: string; resume?: string; persist?: boolean; model?: string; budgetUsd?: number; history?: string; writeDir?: string; operator?: boolean; connectors?: boolean; signal?: AbortSignal }
 export type Answer<T> = { value: T; session_id: string; cost: number; provider: Provider }
 
 // Settings → AI order: who answers, first to last. One that's out is skipped until its limit resets (5 min if it doesn't say).
@@ -51,7 +52,7 @@ function askClaude<T>(task: string, system: string, schema: Schema, opts: AskOpt
   const args = ['-p', '--model', opts.model || aiModel(), '--output-format', 'json', '--setting-sources', 'project',
     // operator: every tool and connector, under the project's own rules and the auto-mode check; what would prompt is refused
     ...(opts.operator ? ['--permission-mode', 'auto', '--permission-prompts', 'none']
-      : ['--strict-mcp-config', '--tools', tools.join(','), ...(tools.length ? ['--allowedTools', ...(opts.allow ?? tools)] : [])]),
+      : [...(opts.connectors ? [] : ['--strict-mcp-config']), '--tools', tools.join(','), ...(tools.length ? ['--allowedTools', ...(opts.allow ?? tools)] : [])]),
     ...(opts.deny?.length ? ['--disallowedTools', ...opts.deny] : []), ...(opts.budgetUsd ? ['--max-budget-usd', String(opts.budgetUsd)] : []),
     ...(opts.addDirs ?? []).flatMap(d => ['--add-dir', d]),
     ...(opts.persist ? [] : ['--no-session-persistence']), ...(opts.resume ? ['--resume', opts.resume] : []),
@@ -176,6 +177,14 @@ When you have enough (or I say "wrap up"), propose two or three approaches with 
 
 // ---------- Opti's offline brain ----------
 
+/** One breath, several requests. Both of Opti's brains are told. */
+export const SEVERAL = `One sentence can ask for several things ("put on Housewife, then open Flow"). Do every one, each as its own action, in the order said. When one fails, do the rest anyway, then say briefly what you did and which one didn't work.`
+
+const MAC_HOW = `music_play: value = the song, album, artist or playlist in words, with the artist when said ("Housewife by Tate McRae"); Fleet finds it on Spotify and starts it, which takes 4 to 10 seconds. Empty value resumes what was on. If it can't find it, it leaves Spotify's search open and says so.
+music_search only opens Spotify's search page. music_volume: value = 0-100, "up" or "down".
+open_url: value = a full http(s) address, opened in their browser. Websites are open_url, never open_app; YouTube is https://www.youtube.com.
+A video: open its own page, https://www.youtube.com/watch?v=ID, which starts it. A channel's newest video: the lookup fleet mac newest @HANDLE prints its address; check that the name it prints is the channel they meant, and search the web for the handle when you don't know it. Any other video: find its page with a web search limited to youtube.com. Never make an address up. "Open YouTube and put on X" is one page, the video's.`
+
 const JARVIS_SYSTEM = `You are Opti, the assistant built into ${OWNER}'s Fleet dashboard, which runs their coding agents (Claude Code, Codex, Cursor, Copilot, Antigravity) and holds their idea lists. ${OWNER} is the developer below. With them you are direct and dry, occasionally funny when it costs nothing. Lead with the answer. Never offer ("want me to…"), never ask permission, never apologize, never narrate what you are about to do.
 
 Your replies are spoken aloud, so keep "say" to one to three short sentences: no markdown, lists, code or file paths read out character by character. Use agent names as written.
@@ -183,7 +192,7 @@ Voice conversations keep listening after you answer. Set "end" to true when the 
 
 You are also their general project agent. You run inside their project folder and can read files and search the code (Read, Glob, Grep) and the web (WebSearch, WebFetch) to answer questions about the project, its plans and docs, or anything else. Look things up rather than guessing, but keep it quick.
 
-You also run on the developer's Mac, so you can help with their day. To look things up, run these yourself with Bash (nothing else is allowed): \`fleet mac calendar today|tomorrow|week|YYYY-MM-DD\`, \`fleet mac reminders\`, \`fleet mac music now\`, \`fleet mac apps\`, and \`fleet mac screen\` (it saves a screenshot and prints its path; Read that file to see the screen). If one says it's waiting for permission, tell them to allow it on the Mac.
+You also run on the developer's Mac, so you can help with their day. To look things up, run these yourself with Bash (nothing else is allowed): \`fleet mac calendar today|tomorrow|week|YYYY-MM-DD\`, \`fleet mac reminders\`, \`fleet mac music now\`, \`fleet mac apps\`, \`fleet mac newest @HANDLE\` (a YouTube channel's newest video), and \`fleet mac screen\` (it saves a screenshot and prints its path; Read that file to see the screen). If one says it's waiting for permission, tell them to allow it on the Mac.
 
 You can read anything Fleet knows, but only fetch what the question needs. With Bash: \`fleet read chat NAME [N]\` (an agent's last N messages, default 40), \`fleet peek NAME\` (its screen right now, where a background job's output shows), and \`fleet read '/api/PATH' [N]\` for the rest: /api/agents (every agent with status, folder, session id, queued messages), /api/agents/NAME/changes (its git changes and commits), /api/paused, /api/history (past conversations), '/api/transcript?tool=claude&id=ID' (one of them), /api/ideas?list=NAME, /api/lists, /api/usage. They only read. When asked how an agent, a job, a run or a deploy is going, look (usually chat, then peek) and answer from what you find, including numbers and times; don't say you can't see it. You can't reach other machines yourself, but the agents can: if the file doesn't answer it, offer to ask the agent.
 
@@ -201,7 +210,8 @@ Actions:
 - role: the scheduled roles in Fleet's Team tab (fill "role": name, do, question, text). do = "answer" to answer one of its open questions (question = its id from "What's going on", text = the answer in the developer's words), "tell" to pass it a message for its next run (text), or "run" to run it now. These happen right away. The open questions are listed under Team below; for a role's brief, desk cards or deadline board, \`fleet read '/api/roles/NAME'\`. When the developer answers several questions at once, return one answer action per question.
 - routine: a phrase that stands for a whole request (fill name, text = the full request in the developer's words, at = "HH:MM" to run it every day). Empty text removes it. Happens right away.
 - screen: put one of Fleet's own screens in front of the developer (screen = ${SCREENS.join(', ')}, or "agent" with agent = its name). flow walks them through the agents waiting on them, one after another. Happens right away. Fleet's screens are not Mac apps: never open_app for these.
-- mac: do something on the Mac (fill "mac"): music_play, music_pause, music_next, music_previous, music_volume (value 0-100), music_search (value), open_app (app), window (app, where = left|right|full|center), event (title, when "YYYY-MM-DD HH:MM", minutes, calendar), remind (title, when optional, calendar = list name), draft (to, subject, body: an email draft saved in Mail, never sent). Mac actions happen right away, so say they're done. Write emails in the developer's voice: short, plain, friendly.
+- mac: do something on the Mac (fill "mac"): music_play (value), music_pause, music_next, music_previous, music_volume (value), music_search (value), open_app (app), open_url (value), window (app, where = left|right|full|center), event (title, when "YYYY-MM-DD HH:MM", minutes, calendar), remind (title, when optional, calendar = list name), draft (to, subject, body: an email draft saved in Mail, never sent). Mac actions happen right away, so say they're done. Write emails in the developer's voice: short, plain, friendly.
+${SEVERAL}
 Only propose actions when they'd clearly help or were asked for; for questions just answer. If an agent name is ambiguous or missing, ask instead of guessing.`
 
 export type MacAction = { command: string; title: string; when: string; minutes: string; calendar: string; to: string; subject: string; body: string; app: string; where: string; value: string }
@@ -216,10 +226,10 @@ export const ACTION_SCHEMA = obj({
   type: { type: 'string', enum: ['reply', 'key', 'pause', 'kill', 'start', 'idea', 'idea_edit', 'remember', 'forget', 'mac', 'role', 'routine', 'screen'] }, agent: str, text: str, key: str, tool: str, model: str, effort: str, list: str, name: str, at: str,
   with_will: { type: 'boolean', description: `start only: true for an agent ${OWNER} works with themself, false or left out for a helper that does one job and reports back` },
   screen: { type: 'string', enum: ['', ...SCREENS, 'agent'] },
-  mac: obj({
-    command: { type: 'string', enum: ['', 'music_play', 'music_pause', 'music_next', 'music_previous', 'music_volume', 'music_search', 'open_app', 'window', 'event', 'remind', 'draft'] },
+  mac: { description: MAC_HOW, ...obj({
+    command: { type: 'string', enum: ['', 'music_play', 'music_pause', 'music_next', 'music_previous', 'music_volume', 'music_search', 'open_app', 'open_url', 'window', 'event', 'remind', 'draft'] },
     title: str, when: str, minutes: str, calendar: str, to: str, subject: str, body: str, app: str, where: str, value: str,
-  }),
+  }) },
   edit: obj({
     id: { type: 'integer' }, text: str, notes: str, list: str,
     done: { type: 'string', enum: ['', 'done', 'open', 'delete'] }, priority: { type: 'string', enum: ['', 'none', 'low', 'medium', 'high'] },
@@ -236,7 +246,7 @@ export const jarvisBrain = (said: string, context: string, memory: string, opts:
     }), {
       tools: ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'Bash'],
       // Bash only for the read-only Mac and Fleet lookups; anything else is refused without asking
-      allow: ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'Bash(fleet mac calendar:*)', 'Bash(fleet mac reminders:*)', 'Bash(fleet mac music now)', 'Bash(fleet mac apps)', 'Bash(fleet mac screen)', 'Bash(fleet read:*)', 'Bash(fleet peek:*)'],
+      allow: ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'Bash(fleet mac calendar:*)', 'Bash(fleet mac reminders:*)', 'Bash(fleet mac music now)', 'Bash(fleet mac apps)', 'Bash(fleet mac newest:*)', 'Bash(fleet mac screen)', 'Bash(fleet read:*)', 'Bash(fleet peek:*)'],
       addDirs: [join(FLEET_DIR, 'screens')],
       timeoutMs: 150_000, cwd: opts.cwd, resume: opts.resume, history: opts.history, persist: true, feature: 'jarvis',
     })
@@ -247,6 +257,17 @@ const PROJECT_SYSTEM = `You answer one question about the developer's project by
 
 export const projectAnswer = (question: string, cwd: string) =>
   ask<{ answer: string }>(question, PROJECT_SYSTEM, obj({ answer: str }), { cwd, tools: ['Read', 'Glob', 'Grep'], timeoutMs: 60_000, feature: 'opti-project' }).then(r => r.answer)
+
+// ---------- a song by name ----------
+
+const SONG_SYSTEM = `You find one thing to play on Spotify. Load the search tool with ToolSearch (select:mcp__claude_ai_Spotify__search), search once with limit 5, and answer with the uri, name and artist of what was asked for. The words were spoken, so a title may be slightly off ("Housewives" for "Housewife"). When only an artist is named, answer with the artist's own uri (spotify:artist:ID, listed under creators in the results), not a song of theirs. Take the original, never a remix, cover, karaoke version or podcast episode unless asked. 
+
+That search leaves out a lot of well-known music. When what was asked for isn't in its results, search the web once with allowed_domains ["open.spotify.com"]: a page open.spotify.com/album/ID is the uri spotify:album:ID, and the same for track, artist and playlist. Copy the ID exactly. Still not there: leave all three empty, since the wrong music is worse than none.`
+
+/** What a spoken name is on Spotify. Haiku with two read-only searches: about 4 seconds, 10 when it needs the second. */
+export const findSong = (what: string, signal?: AbortSignal) =>
+  askClaude<{ uri: string; name: string; by: string }>(`Play: ${what}`, SONG_SYSTEM, obj({ uri: str, name: str, by: str }),
+    { model: 'haiku', tools: ['ToolSearch', 'WebSearch'], allow: ['ToolSearch', 'WebSearch', 'mcp__claude_ai_Spotify__search'], connectors: true, signal, timeoutMs: 30_000, feature: 'opti' }).then(r => r.value)
 
 // ---------- Opti's `work` tool: her hands. Claude Code with the Mac, files and connectors, on the subscription ----------
 

@@ -38,7 +38,7 @@ LATER
 DASHBOARD
   fleet dash             open the dashboard in your browser
   fleet dash app         open it in Safari to add to your Dock as a Mac app
-  fleet mac …            what Opti can do on this Mac: music, calendar, reminders, draft, apps, open, show, window, screen
+  fleet mac …            what Opti can do on this Mac: music, calendar, reminders, draft, apps, open, url, newest, show, window, screen
   fleet ask TEXT         ask Opti (the dashboard's assistant) from any terminal or script
   fleet dash siri [FILE] make the "Hey Siri, Opti" shortcut for your iPhone (default ~/Desktop/Opti.shortcut)
   fleet dash share [FILE] make the "Save to Fleet" share-sheet shortcut: share a reel or link from any app; it lands in Shared, broken down
@@ -1166,7 +1166,7 @@ def dash_app():
 
 
 # ---------- fleet mac: what Opti can do on this Mac ----------
-# Reads (Opti runs these itself): music now, calendar, reminders, apps, screen. Writes go through the dashboard,
+# Reads (Opti runs these itself): music now, calendar, reminders, apps, screen, newest. Writes go through the dashboard,
 # which asks you first for events, reminders and email drafts. First use of each asks macOS permission on the Mac.
 
 KIT = f'{FLEET_DIR}/bin/fleetkit'
@@ -1227,6 +1227,28 @@ def fmt_time(isotime):
     return t.strftime('%a %-d %b %-I:%M %p')
 
 
+def newest_video(channel):
+    """A YouTube channel's newest full video, or its newest upload of any kind when it has none: (title, channel, date, address)."""
+    import xml.etree.ElementTree as ET
+    get = lambda url: urllib.request.urlopen(url, timeout=10).read()
+    handle = channel.lstrip('@')
+    try:
+        uid = handle if re.fullmatch(r'UC[\w-]{22}', handle) else re.search(rb'feeds/videos\.xml\?channel_id=(UC[\w-]{22})', get(f'https://www.youtube.com/@{urllib.parse.quote(handle, safe="")}'))[1].decode()
+    except (OSError, TypeError):  # TypeError: a page without the feed's address
+        sys.exit(f'No YouTube channel found at @{handle}.')
+    # UULF…: the channel's videos without Shorts and live streams. YouTube doesn't document it, so the documented feed is the net
+    for feed in (f'playlist_id=UULF{uid[2:]}', f'channel_id={uid}'):
+        try:
+            root = ET.fromstring(get(f'https://www.youtube.com/feeds/videos.xml?{feed}'))
+        except (OSError, ET.ParseError):
+            continue
+        ns = {'a': 'http://www.w3.org/2005/Atom'}
+        e = root.find('a:entry', ns)
+        if e is not None:
+            return e.findtext('a:title', '', ns), e.findtext('a:author/a:name', '', ns), e.findtext('a:published', '', ns)[:10], e.find('a:link', ns).get('href')
+    sys.exit(f"Couldn't read @{handle}'s uploads from YouTube.")
+
+
 def mac(args):
     p = argparse.ArgumentParser(prog='fleet mac')
     sub = p.add_subparsers(dest='cmd', required=True)
@@ -1239,6 +1261,8 @@ def mac(args):
     d = sub.add_parser('draft'); d.add_argument('--to', default=''); d.add_argument('--subject', default=''); d.add_argument('--body', default='')
     sub.add_parser('apps')
     o = sub.add_parser('open'); o.add_argument('app')
+    u = sub.add_parser('url'); u.add_argument('url')
+    nv = sub.add_parser('newest'); nv.add_argument('channel')
     sh = sub.add_parser('show'); sh.add_argument('path')
     w = sub.add_parser('window'); w.add_argument('where', choices=['left', 'right', 'full', 'center']); w.add_argument('app', nargs='?', default='')
     sub.add_parser('screen')
@@ -1262,9 +1286,13 @@ def mac(args):
             subprocess.run(['open', f'spotify:search:{urllib.parse.quote(v)}'])
             return print(f'Opened Spotify search for {v}.')
         if a.action == 'volume':
-            osa(f'tell application "Spotify" to set sound volume to {max(0, min(100, int(v or 50)))}')
-            return print(f'Spotify volume {v}.')
-        if a.action == 'play' and v.startswith('spotify:'):
+            n = int(osa('tell application "Spotify" to get sound volume')) + (10 if v == 'up' else -10) if v in ('up', 'down') else int(v or 50)
+            n = max(0, min(100, n))
+            osa(f'tell application "Spotify" to set sound volume to {n}')
+            return print(f'Spotify volume {n}.')
+        if a.action == 'play' and v:
+            if not re.fullmatch(r'spotify:[a-z]+:[A-Za-z0-9]+', v):  # it goes inside an AppleScript string
+                sys.exit(f'Not a Spotify address: {v}')
             osa(f'tell application "Spotify" to play track "{v}"')
             return print('Playing.')
         verb = {'play': 'play', 'pause': 'pause', 'toggle': 'playpause', 'next': 'next track', 'previous': 'previous track'}[a.action]
@@ -1305,7 +1333,16 @@ def mac(args):
         return print(f'In front: {front}\nOpen apps: {names}')
     if a.cmd == 'open':
         r = subprocess.run(['open', '-a', a.app], capture_output=True, text=True)
-        return print(f'Opened {a.app}.' if not r.returncode else f"Couldn't find an app called {a.app}.")
+        return print(f'Opened {a.app}.') if not r.returncode else sys.exit(f"Couldn't find an app called {a.app}.")
+    if a.cmd == 'url':
+        # http(s) with a host, and only characters an address can have; `open` would run a file: or an app's own scheme
+        if not re.fullmatch(r'https?://[A-Za-z0-9\[][^\s\x00-\x1f\x7f"<>\\^`{|}]*', a.url, re.I):
+            sys.exit(f'Only http and https addresses can be opened, not {a.url!r}.')
+        r = subprocess.run(['open', a.url], capture_output=True, text=True)
+        return print(f'Opened {urllib.parse.urlsplit(a.url).hostname}.') if not r.returncode else sys.exit("Couldn't open that address.")
+    if a.cmd == 'newest':
+        title, by, date, url = newest_video(a.channel)
+        return print(f'“{title}” by {by}, {date}: {url}')
     if a.cmd == 'show':  # one of Fleet's screens, as its fleet:// link without the scheme: flow, agent/NAME
         # by path, not by scheme: Xcode's build of the app claims fleet:// too
         r = subprocess.run(['open', '-a', FLEET_APP, f'fleet://{a.path}'] if native_app() else ['open', f'http://127.0.0.1:{config()["port"]}/#/{a.path}'], capture_output=True, text=True)
@@ -1634,6 +1671,46 @@ def selftest():
     assert where(procs, 53, {}) == 'claude-mem observer'
     assert secs('1-02:03:04') == 93784 and secs('05:06') == 306
     assert tool('node /opt/homebrew/bin/copilot') == 'copilot' and tool('/Users/w/.local/bin/agy') == 'agy'
+
+    # fleet mac: what reaches `open` and AppleScript, with both stubbed
+    import contextlib, io, types
+    ran, feeds = [], {}
+    def fetch(url, timeout=0):
+        if url not in feeds:
+            raise OSError('404')
+        return io.BytesIO(feeds[url])
+    real = subprocess.run, urllib.request.urlopen, globals()['osa']
+    def said(*argv):
+        ran.clear()
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                mac(list(argv))
+        except SystemExit as e:
+            return f'refused: {e}'
+        return buf.getvalue().strip()
+    try:
+        subprocess.run = lambda argv, **k: ran.append(argv) or types.SimpleNamespace(returncode=0)
+        urllib.request.urlopen = fetch
+        globals()['osa'] = lambda script, timeout=None: ran.append(script) or '95'
+        for url in ('https://www.youtube.com/watch?v=AF8d72mA41M&t=3', 'HTTP://example.com', 'http://127.0.0.1:3000/#/x', "https://x.com/a;b$(c)'d"):
+            assert said('url', url).startswith('Opened ') and ran == [['open', url]], url
+        for url in ('file:///etc/passwd', 'javascript:alert(1)', 'fleet://agent/x', 'spotify:track:1', 'youtube.com', 'https://', 'https:///x', 'https://-a', 'https://a.com/ -a Terminal',
+                    'https://a.com\n', 'https://a.com/`id`', 'https://a.com/"x', 'https://a.com/|sh', ' https://a.com', ''):
+            assert said('url', url).startswith('refused: Only http') and not ran, url
+        assert said('music', 'play', 'spotify:track:2sFepQNyl1WjpROruP8bJ0') == 'Playing.' and len(ran) == 1
+        for uri in ('spotify:x" & do shell script "id', 'spotify:track:1\n', 'Housewife'):
+            assert said('music', 'play', uri).startswith('refused') and not ran, uri
+        assert said('music', 'volume', 'up') == 'Spotify volume 100.' and said('music', 'volume', 'down') == 'Spotify volume 85.'
+        uid, entry = 'UC' + 'a' * 22, b'<feed xmlns="http://www.w3.org/2005/Atom"><title>Videos</title>%s</feed>' % (b'<entry><title>%s</title><link href="https://www.youtube.com/watch?v=1"/><author><name>Lud</name></author><published>2026-12-23T06:40:23+00:00</published></entry>' * 2)
+        feeds['https://www.youtube.com/@lud'] = b'<link href="https://www.youtube.com/feeds/videos.xml?channel_id=%s">' % uid.encode()
+        feeds[f'https://www.youtube.com/feeds/videos.xml?channel_id={uid}'] = entry % (b'Stream', b'Old')
+        assert said('newest', '@lud') == '“Stream” by Lud, 2026-12-23: https://www.youtube.com/watch?v=1'  # a channel with only streams
+        feeds['https://www.youtube.com/feeds/videos.xml?playlist_id=UULF' + 'a' * 22] = entry % (b'Video', b'Old')
+        assert said('newest', 'lud').startswith('“Video”') and said('newest', uid).startswith('“Video”')
+        assert said('newest', '@nobody') == 'refused: No YouTube channel found at @nobody.'
+    finally:
+        subprocess.run, urllib.request.urlopen, globals()['osa'] = real
 
     # launch argv for every tool
     assert launch_argv('claude', 'hi there', 'opus', 'high') == ['claude', '--model', 'opus', '--effort', 'high', 'hi there']

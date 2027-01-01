@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 
 process.env.FLEET_DIR = mkdtempSync(join(tmpdir(), 'fleet-jarvis-'))
 writeFileSync(join(process.env.FLEET_DIR, 'config.json'), JSON.stringify({ port: 1, key: 'k', owner: 'Will' }))
-const { isGoodbye, instant, findAgent, summary, remember, memory, forget, readMemory, setMemory, SECTIONS, approvalWord, threadFor, newThread, addMessage, threads, messages, propose, pendingProposals, settleProposal, summarize, wantsRanking, needsApproval, needsTap, macArgv, instantMac, instantScreen, screenPath, history, addTurns, setMusicPaused, thread, deleteThread } = await import('../server/opti-local.ts')
+const { isGoodbye, instant, findAgent, summary, remember, memory, forget, readMemory, setMemory, SECTIONS, approvalWord, threadFor, newThread, addMessage, threads, messages, propose, pendingProposals, settleProposal, summarize, wantsRanking, needsApproval, needsTap, macArgv, instantMac, musicWords, several, instantScreen, screenPath, history, addTurns, setMusicPaused, thread, deleteThread } = await import('../server/opti-local.ts')
 
 const agent = (name: string, extra: object = {}) => ({
   name, controllable: true, tool: 'claude', pid: 1, cwd: '', task: '', age_s: 1, session_id: '', status: 'working', status_since: 0,
@@ -156,6 +156,23 @@ describe('Mac abilities', () => {
   it('plays only real Spotify URIs', () => {
     expect(macArgv(mac({ command: 'music_play', value: 'https://evil.example/" & quit' }).mac)).toEqual(['music', 'play'])
     expect(macArgv(mac({ command: 'music_play', value: 'spotify:track:4uLU6hMCjMI75M1A2tKUQC' }).mac)).toEqual(['music', 'play', 'spotify:track:4uLU6hMCjMI75M1A2tKUQC'])
+  })
+  it('opens an address and nudges the volume', () => {
+    expect(macArgv(mac({ command: 'open_url', value: ' https://www.youtube.com/watch?v=AF8d72mA41M ' }).mac)).toEqual(['url', 'https://www.youtube.com/watch?v=AF8d72mA41M']) // `fleet mac url` decides what is an address (its selftest)
+    expect(macArgv(mac({ command: 'music_volume', value: 'down' }).mac)).toEqual(['music', 'volume', 'down'])
+    expect(instantMac('Turn it down.')!.argv).toEqual(['music', 'volume', 'down'])
+    expect(instantMac('turn up the music')!.argv).toEqual(['music', 'volume', 'up'])
+    expect(instantMac('turn it down a notch on mobile')).toBeNull()
+    expect(instantMac('Open YouTube.')!.argv).toEqual(['url', 'https://www.youtube.com'])
+  })
+  it('two requests in one sentence are not one command; one request with an "and" in it is', () => {
+    for (const said of ['pause the music and open flow', 'open flow and pause the music', 'open YouTube and put on Ludwigs newest', 'open spotify then play Housewives', 'Put on Housewives by Tate McRae, then open flow.',
+      'rank my notes and pause the music', 'tell checkout yes and open flow', 'tell checkout yes and tell ui-cards no']) expect(several(said, agents), said).toBe(true)
+    for (const said of ['pause the music', 'open flow', 'next', 'tell checkout to add a title and a footer', 'tell checkout the video should pause and play', 'idea: export and import lists', 'pause checkout until 18:30']) expect(several(said, agents), said).toBe(false)
+  })
+  it('music commands that name the music, for inside a draft or Flow', () => {
+    for (const said of ['pause the music', 'Turn it down.', 'volume 30', "what's playing?", 'next song', 'stop the music']) expect(musicWords(said), said).toBe(true)
+    for (const said of ['pause', 'stop', 'play', 'next', 'skip', 'skip this', 'open spotify', 'pause the music when the modal opens', 'turn it down to two columns', 'the volume 30 test fails']) expect(musicWords(said), said).toBe(false)
   })
   it('instant music and calendar', () => {
     expect(instantMac('pause')!.argv).toEqual(['music', 'pause'])

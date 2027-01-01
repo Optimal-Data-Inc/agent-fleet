@@ -6,7 +6,7 @@ import { pipeline } from 'node:stream/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { homedir } from 'node:os'
 import { basename, extname, join, normalize, sep } from 'node:path'
-import { agentNeeds, AI_DIR, aiOrder, aiStatus, HELPER_ABOUT, helperReport, NEEDS_OK, improvePrompt, interviewPrompt, jarvisBrain, operate, projectAnswer, recommend, tidyDraft, type JarvisAction } from './ai.ts'
+import { agentNeeds, AI_DIR, aiOrder, aiStatus, findSong, HELPER_ABOUT, helperReport, NEEDS_OK, improvePrompt, interviewPrompt, jarvisBrain, operate, projectAnswer, recommend, tidyDraft, type JarvisAction } from './ai.ts'
 import { PROVIDERS } from './fallback.ts'
 import { changes } from './git.ts'
 import { conversations, transcript } from './history.ts'
@@ -326,7 +326,7 @@ async function asking(a: JarvisAction): Promise<string | null> {
 const tapOnly = async (a: JarvisAction) => L.needsTap(a, await asking(a))
 
 /** Carry out one action. Anything Claude wants to do to an agent only gets here after you approve it. `goTo` puts a Fleet screen in front of whoever asked. */
-async function doAction(a: JarvisAction, turn = Date.now(), thread?: number, goTo?: (path: string) => Promise<void>): Promise<string> {
+async function doAction(a: JarvisAction, turn = Date.now(), thread?: number, goTo?: (path: string) => Promise<void>, signal?: AbortSignal): Promise<string> {
   const target = a.agent ? list().find(x => x.name === a.agent && x.controllable) : undefined
   if ((a.type === 'reply' || a.type === 'key' || a.type === 'pause' || a.type === 'kill') && !target) throw new Error(`no agent named ${a.agent}`)
   if (a.type === 'reply' && a.draft) return (await sendDraft(a.draft, a.text, false)).said
@@ -394,8 +394,21 @@ async function doAction(a: JarvisAction, turn = Date.now(), thread?: number, goT
     await goTo(path)
     return `opened ${a.screen === 'agent' ? decodeURIComponent(path.slice('agent/'.length)) : a.screen}`
   }
+  if (a.type === 'mac' && a.mac?.command === 'music_play' && a.mac.value?.trim() && !L.SPOTIFY_URI.test(a.mac.value.trim())) return playNamed(a.mac.value.trim(), signal)
   if (a.type === 'mac' && a.mac) return (await fleet(['mac', ...L.macArgv(a.mac)])).trim()
   return `${a.type}${a.agent ? ` ${a.agent}` : ''}${a.key ? ` ${a.key}` : ''}`
+}
+
+/** "Put on Housewives by Tate McRae": found on Spotify, then started. Not found is an error, so nobody says it is playing. */
+async function playNamed(what: string, signal?: AbortSignal) {
+  const song = await optiDeps.song(what, signal).catch(e => { if (!signal?.aborted) console.error('song:', (e as Error).message); return null })
+  if (signal?.aborted) throw new Error('cut off') // talked over: whatever they said instead wins
+  if (!song || !L.SPOTIFY_URI.test(song.uri)) {
+    await fleet(['mac', 'music', 'search', what])
+    throw new Error(`couldn't find “${what}” to play it, so Spotify's search for it is open instead`)
+  }
+  await fleet(['mac', 'music', 'play', song.uri])
+  return `playing ${song.name}${song.by ? ` by ${song.by}` : ''}`
 }
 
 async function settle(p: L.Proposal, approve: boolean, turn = Date.now()) {
@@ -417,7 +430,7 @@ const VOICE_MAX = 12_000 // characters in one spoken turn, about 15 minutes of t
 const TYPED_MAX = 100_000 // and in one typed or pasted, as for a message to an agent
 
 /** What a test swaps out: the brain, what she says of a helper, and the voice engine. */
-export const optiDeps: { brain: typeof brain; report: typeof helperReport; synth?: (text: string, v: Voice) => Promise<string>; tidy: typeof tidyDraft; needs: typeof agentNeeds } = { brain, report: helperReport, tidy: tidyDraft, needs: agentNeeds }
+export const optiDeps: { brain: typeof brain; report: typeof helperReport; synth?: (text: string, v: Voice) => Promise<string>; tidy: typeof tidyDraft; needs: typeof agentNeeds; song: typeof findSong } = { brain, report: helperReport, tidy: tidyDraft, needs: agentNeeds, song: findSong }
 
 /** Music a voice conversation paused comes back: when it ends, when the panel closes, or when it's gone quiet (resumeDue). */
 function resumeMusic(threadId: number) {
@@ -590,6 +603,7 @@ function voiceDesk({ t, said, opts, signal, did, out, begin, saidSoFar, judge, s
     if (!opts.followup && !R.match(s) && L.instantScreen(s, list())?.actions[0]?.screen === 'flow') { await startFlow(); return true }
     const f = F.flow(t.id), step = f && F.flowMove(s)
     if (f) f.at = Date.now()
+    if (!step && L.musicWords(s)) return false // the Mac's, not words for the agent
     // moves send nothing and can be undone by the next one, so they don't wait to be judged
     if (f && step) {
       begin()
@@ -744,7 +758,8 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
   }
 
   // "next", "stop" or "open the door" in a follow-up may be for someone else, so she decides: only "undo" stays instant
-  const command = opts.followup ? '' : said
+  // and two requests in one sentence are hers too: a matcher would do one and drop the other
+  const command = opts.followup || L.several(said, list()) ? '' : said
   if (L.isGoodbye(command)) {
     const bye = ['Later.', 'Go.', "I'm here if you need me."][Math.floor(Math.random() * 3)], drafts = opts.voice ? F.pending(t.id).map(d => d.agent) : []
     if (opts.voice) { F.setDown(t.id); if (F.endFlow(t.id)) out(FLOW_GONE) }
@@ -862,7 +877,7 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
         show(p)
         return { ran: false, proposal_id: p.id, card: p.summary, waiting: tap ? 'your tap on the card' : 'your OK' }
       }
-      const result = await doAction(a, turn, t.id, goTo)
+      const result = await doAction(a, turn, t.id, goTo, signal)
       did.push(result)
       await poll()
       return { ran: true, result }
@@ -877,6 +892,11 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
     },
     docs: q => docs.lookup(...openDocs(), q),
   }
+
+  // one at a time, in the order she asked: a slow song lookup must not let the next thing overtake it
+  const actOne = hooks.act
+  let last: Promise<unknown> = Promise.resolve()
+  hooks.act = a => { const r = last.then(() => { if (signal.aborted) throw new Error('cut off'); return actOne(a) }); last = r.catch(() => {}); return r }
 
   // no tool runs on words that aren't known to be for her
   const gated = Object.fromEntries(Object.entries(hooks).map(([k, f]) => [k, async (...a: unknown[]) => { if (!forHer) throw new Error('not for you'); return (f as (...a: unknown[]) => unknown)(...a) }])) as O.Hooks
@@ -908,10 +928,11 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
   }
   if (answer.session_id) L.setThreadSession(t.id, answer.session_id)
   if (signal.aborted) { saveCut(answer.value.say, 'offline'); return }
-  for (const a of answer.value.actions) await hooks.act(a).catch(e => did.push(`couldn't ${a.type}: ${(e as Error).message}`))
+  const failed: string[] = [] // she wrote her reply before any of it ran, so what didn't work is added to it
+  for (const a of answer.value.actions) await hooks.act(a).catch(e => { did.push(`couldn't ${a.type}: ${(e as Error).message}`); failed.push((e as Error).message) })
   if (answer.provider !== 'claude') did.push(`answered by ${answer.provider[0].toUpperCase()}${answer.provider.slice(1)}`)
   // out loud, a card nobody described can't be answered with a yes
-  const reply = opts.voice && proposals.length ? `${answer.value.say} Waiting for you: ${proposals.map(p => p.summary).join('; ')}`.trim() : answer.value.say
+  const reply = [answer.value.say, opts.voice && proposals.length && `Waiting for you: ${proposals.map(p => p.summary).join('; ')}`, failed.length && `That didn't all work: ${failed.join('; ')}.`].filter(Boolean).join(' ')
   out({ type: 'text', text: reply })
   return finish(reply, 'offline', { end: !!answer.value.end })
 }

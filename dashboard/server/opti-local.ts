@@ -183,17 +183,20 @@ export const needsTap = (a: JarvisAction, asking: string | null = '') =>
 // app names end up inside AppleScript strings in the CLI, so only plain names get through
 const appName = (app: string) => { if (!/^[\w .&'-]{1,60}$/.test(app)) throw new Error('unsafe app name'); return app }
 
+export const SPOTIFY_URI = /^spotify:[a-z]+:[A-Za-z0-9]+$/
+
 /** `fleet mac …` argv for a Mac action. Only known commands; values go in as separate arguments. */
 export function macArgv(m: MacAction): string[] {
   const v = (x: string) => (x ?? '').trim()
   switch (m.command) {
-    case 'music_play': return ['music', 'play', ...(/^spotify:[a-z]+:[A-Za-z0-9]+$/.test(v(m.value)) ? [v(m.value)] : [])]
+    case 'music_play': return ['music', 'play', ...(SPOTIFY_URI.test(v(m.value)) ? [v(m.value)] : [])]
     case 'music_pause': return ['music', 'pause']
     case 'music_next': return ['music', 'next']
     case 'music_previous': return ['music', 'previous']
-    case 'music_volume': return ['music', 'volume', String(Math.max(0, Math.min(100, Number(v(m.value)) || 50)))]
+    case 'music_volume': return ['music', 'volume', /^(up|down)$/.test(v(m.value)) ? v(m.value) : String(Math.max(0, Math.min(100, Number(v(m.value)) || 50)))]
     case 'music_search': return ['music', 'search', v(m.value) || v(m.title)]
     case 'open_app': return ['open', appName(v(m.app))]
+    case 'open_url': return ['url', v(m.value)]
     case 'window': return ['window', ['left', 'right', 'full', 'center'].includes(v(m.where)) ? v(m.where) : 'center', ...(v(m.app) ? [appName(v(m.app))] : [])]
     case 'event': return ['event', v(m.title), '--at', v(m.when), '--minutes', String(Number(v(m.minutes)) || 30), ...(v(m.calendar) ? ['--calendar', v(m.calendar)] : [])]
     case 'remind': return ['remind', v(m.title), ...(v(m.when) ? ['--due', v(m.when)] : []), ...(v(m.calendar) ? ['--list', v(m.calendar)] : [])]
@@ -373,9 +376,23 @@ export function instantMac(said: string): { argv: string[]; say?: string } | nul
   if (/^(what'?s|what is) (playing|this song)$|^what song is this$/.test(t)) return { argv: ['music', 'now'] }
   let m = t.match(/^(?:set )?(?:the )?volume (?:to )?(\d{1,3})( percent)?$/)
   if (m) return { argv: ['music', 'volume', m[1]] }
+  m = t.match(/^turn (?:it|(?:the )?(?:music|volume|spotify)) (up|down)$|^turn (up|down) the (?:music|volume)$/)
+  if (m) return { argv: ['music', 'volume', m[1] ?? m[2]] }
   m = t.match(/^what'?s on (?:my )?(?:calendar )?(today|tomorrow|this week)$|^what do i have (today|tomorrow|this week)$/)
   if (m) return { argv: ['calendar', (m[1] ?? m[2]).replace('this week', 'week')] }
+  if (/^open (up )?you ?tube$/.test(t)) return { argv: ['url', 'https://www.youtube.com'] }
   m = t.match(/^open ([a-z0-9 .&-]{2,40})$/)
   if (m && !/\b(agent|idea|note|list|folder)\b/.test(m[1])) return { argv: ['open', m[1].replace(/\b\w/g, c => c.toUpperCase())] }
   return null
+}
+
+/** A music command that names the music: it means the Mac even while a draft or Flow is open. A bare "pause", "stop" or "next" there doesn't. */
+export const musicWords = (said: string) => instantMac(said)?.argv[0] === 'music' && /\b(music|spotify|songs?|track|volume|playing|turn it)\b/i.test(said)
+
+/** Two requests in one sentence ("pause the music and open flow"): no instant command may answer half of it, so she does them all.
+ *  "tell checkout to add a title and a footer" is still one. */
+export function several(said: string, agents: Agent[]) {
+  const parts = said.trim().replace(/[.!?]+$/, '').split(/,?\s+(?:and then|and also|and|then)\s+/i)
+  return parts.length > 1 && (/^(please )?open\b/i.test(said.trim())
+    || parts.some((p, i) => /\s/.test(p) && !!(instantMac(p) || instantScreen(p, agents) || (i && instant(p, agents))))) // one word alone ("play and pause") is more likely content
 }

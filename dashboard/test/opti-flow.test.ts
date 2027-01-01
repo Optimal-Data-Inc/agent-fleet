@@ -282,6 +282,26 @@ describe('Flow by voice', () => {
     expect(r.cards).toMatchObject([{ id: 'flow' }, { title: 'Draft for b', text: 'Tidy: one thought' }])
     expect(fake.typed).toEqual([])
   })
+  it('a command that names the music is the Mac\'s, and the draft stays as it was; "pause" alone is for the agent', async () => {
+    await turn('open flow')
+    await turn('use the staging key')
+    for (const s of ['pause the music', 'turn it down', 'volume 30', "what's playing", 'next song']) expect((await turn(s)).cards, s).toEqual([])
+    expect(macRan()).toEqual(['mac music pause', 'mac music volume down', 'mac music volume 30', 'mac music next']) // what's playing is filtered out above
+    expect(F.pending(id)[0].raw).toEqual(['use the staging key'])
+    expect(at()).toBe('b')
+    for (const s of ['pause', 'pause the music when the modal opens']) await turn(s)
+    expect(F.pending(id)[0].raw).toEqual(['use the staging key', 'pause', 'pause the music when the modal opens'])
+    await turn('skip')
+    expect(at()).toBe('crash')
+    expect(macRan()).toHaveLength(4)
+  })
+  it('the same for a draft outside Flow, and heard without "Hey Opti" she decides', async () => {
+    await turn('tell checkout run the tests')
+    await turn('pause the music')
+    optiDeps.brain = async () => ({ text: '', usd: 0 })
+    expect((await turn('turn it down', { followup: true })).done.ignored).toBe(true)
+    expect([macRan(), F.pending(id)[0].raw]).toEqual([['mac music pause'], ['run the tests']])
+  })
   it('"done" closes Flow, not the conversation; then "next" is the music again', async () => {
     await turn('open flow')
     const r = await turn("I'm done")

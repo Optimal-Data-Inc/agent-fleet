@@ -371,6 +371,56 @@ describe('coming back to a conversation', () => {
   })
 })
 
+describe('several things in one sentence', () => {
+  const ran = () => readFileSync(ranFile, 'utf8').split('\n').filter(l => l.startsWith('mac ') && l !== 'mac music now') // that one is an earlier voice turn looking for music to pause
+  const act = (command: string, value = '', app = '') => ({ type: 'mac', agent: '', text: '', mac: { command, value, app } }) as any
+  const housewife = { uri: 'spotify:track:2sFepQNyl1WjpROruP8bJ0', name: 'Housewife', by: 'Tate McRae' }
+  const doing = async (said: string, actions: unknown[], signal = new AbortController().signal) => {
+    writeFileSync(ranFile, '')
+    let results: PromiseSettledResult<unknown>[] = []
+    optiDeps.brain = async o => { results = await Promise.allSettled(actions.map(a => o.hooks.act(a as any))); return { text: '', usd: 0 } } // all at once, as a model may
+    await runOpti(said, { threadId: L.newThread().id, device: 'mac', speak: false }, () => {}, signal)
+    return results.map(r => r.status === 'fulfilled' ? (r.value as { result: string }).result : (r.reason as Error).message)
+  }
+
+  it('run in the order said, however slow the first, and one failing stops none of the rest', async () => {
+    optiDeps.song = async () => { await new Promise(r => setTimeout(r, 80)); return housewife }
+    const results = await doing('put on Housewives by Tate McRae, open the thing and open flow', [act('music_play', 'Housewives by Tate McRae'), act('open_app', '', 'Bad"name'), { type: 'screen', screen: 'flow' }])
+    expect(results).toEqual(['playing Housewife by Tate McRae', 'unsafe app name', 'opened flow'])
+    expect(ran()).toEqual([`mac music play ${housewife.uri}`, 'mac show flow'])
+  })
+  it('a song nobody can find opens the search and is a failure, whatever the lookup answered', async () => {
+    for (const song of [async () => ({ uri: '', name: '', by: '' }), async () => ({ ...housewife, uri: 'spotify:x" & quit' }), async () => { throw new Error('Claude took too long') }]) {
+      optiDeps.song = song
+      expect(await doing('put on Zzyzx', [act('music_play', 'Zzyzx')])).toEqual(['couldn\'t find “Zzyzx” to play it, so Spotify\'s search for it is open instead'])
+      expect(ran()).toEqual(['mac music search Zzyzx'])
+    }
+  })
+  it('an address or no name needs no lookup', async () => {
+    const song = vi.fn(async () => housewife)
+    optiDeps.song = song
+    await doing('play that one', [act('music_play', housewife.uri), act('music_play')])
+    expect(ran()).toEqual([`mac music play ${housewife.uri}`, 'mac music play'])
+    expect(song).not.toHaveBeenCalled()
+  })
+  it('talked over during the lookup, nothing starts', async () => {
+    const ac = new AbortController()
+    optiDeps.song = async () => { ac.abort(); return housewife }
+    expect(await doing('put on Housewives and open flow', [act('music_play', 'Housewives'), { type: 'screen', screen: 'flow' }], ac.signal)).toEqual(['cut off', 'cut off'])
+    expect(ran()).toEqual([])
+  })
+  it('no instant command answers half of it; one request alone stays instant', async () => {
+    const heard: string[] = []
+    optiDeps.brain = async o => { heard.push(o.said); return { text: '', usd: 0 } }
+    const two = ['pause the music and open flow', 'open flow and pause the music', 'open spotify and play Housewives']
+    writeFileSync(ranFile, '')
+    for (const s of two) await turn(s)
+    expect([heard, ran()]).toEqual([two, []])
+    for (const s of ['pause the music', 'open youtube']) await turn(s)
+    expect([heard, ran()]).toEqual([two, ['mac music pause', 'mac url https://www.youtube.com']])
+  })
+})
+
 describe('routines', () => {
   it('a routine phrase reaches the brain expanded while the stored message is what Will said', async () => {
     let heard = ''

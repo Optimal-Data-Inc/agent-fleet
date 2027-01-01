@@ -45,9 +45,11 @@ describe('tools', () => {
     const t = tool('fleet', { ...noop, fleet: async argv => { calls.push(argv); return 'ok' } })
     expect(await t.run({ argv: ['kill', 'checkout'] })).toMatch(/not allowed/)
     expect(await t.run({ argv: ['mac', 'music', 'pause'] })).toMatch(/not allowed/)
+    expect(await t.run({ argv: ['mac', 'url', 'https://x.com'] })).toMatch(/not allowed/)
     expect(await t.run({ argv: ['read', 'chat', 'checkout', '5'] })).toBe('ok')
     expect(await t.run({ argv: ['mac', 'calendar', 'today'] })).toBe('ok')
-    expect(calls).toEqual([['read', 'chat', 'checkout', '5'], ['mac', 'calendar', 'today']])
+    expect(await t.run({ argv: ['mac', 'newest', '@ludwig'] })).toBe('ok')
+    expect(calls).toEqual([['read', 'chat', 'checkout', '5'], ['mac', 'calendar', 'today'], ['mac', 'newest', '@ludwig']])
   })
   it('fleet says what it is doing', async () => {
     const events: Event[] = []

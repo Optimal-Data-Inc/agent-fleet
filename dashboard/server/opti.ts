@@ -1,6 +1,6 @@
 // What Opti is: her instructions, her tools and the events a turn sends. opti-claude.ts runs her on the Claude subscription;
 // the no-AI side (threads, proposals, instant commands) is opti-local.ts; `jarvisBrain` in ai.ts answers when Claude is out.
-import { ACTION_SCHEMA, TIDY_RULE, type JarvisAction } from './ai.ts'
+import { ACTION_SCHEMA, SEVERAL, TIDY_RULE, type JarvisAction } from './ai.ts'
 import { db, OWNER } from './store.ts'
 
 type Usage = { input_tokens?: number | null; output_tokens?: number | null; cache_read_input_tokens?: number | null; cache_creation_input_tokens?: number | null }
@@ -63,9 +63,9 @@ export type Hooks = {
 
 // ---------- tools ----------
 
-const FLEET_OK = [/^read( |$)/, /^peek( |$)/, /^mac calendar( |$)/, /^mac reminders$/, /^mac music now$/, /^mac apps$/, /^mac screen$/]
+const FLEET_OK = [/^read( |$)/, /^peek( |$)/, /^mac calendar( |$)/, /^mac reminders$/, /^mac music now$/, /^mac apps$/, /^mac newest \S+$/, /^mac screen$/]
 const LABELS: [RegExp, string][] = [[/^read chat|^peek/, 'reading the agent'], [/^read/, 'checking Fleet'], [/^mac calendar/, 'checking the calendar'], [/^mac reminders/, 'checking reminders'],
-  [/^mac music/, 'checking the music'], [/^mac apps/, 'checking open apps'], [/^mac screen/, 'looking at the screen']]
+  [/^mac music/, 'checking the music'], [/^mac apps/, 'checking open apps'], [/^mac newest/, 'finding the video'], [/^mac screen/, 'looking at the screen']]
 export const CARD_SCHEMA = {
   type: 'object', additionalProperties: false, required: ['kind', 'title'],
   properties: {
@@ -81,7 +81,7 @@ export function tools(h: Hooks, emit: Emit): Tool[] {
   return [
     {
       name: 'fleet',
-      description: `Read-only lookups, as the argv after "fleet": ["read","chat",NAME,N] (an agent's last N messages), ["peek",NAME] (its screen now), ["read","/api/PATH"] (agents in the open project, /api/opti/live for your own helpers, /api/agents/NAME/changes, /api/paused, /api/history, "/api/ideas?list=NAME", /api/lists, /api/usage, /api/roles/NAME), ["read","/api/spend"] (AI cost per day for 30 days: opti, roles, other; a line chart), ["read","/api/opti/routines"] (${OWNER}'s saved routines), ["read","/api/opti/threads"] and ["read","/api/opti/threads/ID"] (past conversations with ${OWNER}), ["mac","calendar","today"|"tomorrow"|"week"|"YYYY-MM-DD"], ["mac","reminders"], ["mac","music","now"], ["mac","apps"], ["mac","screen"]. Look before guessing about agents, calendar or music; fetch only what the question needs.`,
+      description: `Read-only lookups, as the argv after "fleet": ["read","chat",NAME,N] (an agent's last N messages), ["peek",NAME] (its screen now), ["read","/api/PATH"] (agents in the open project, /api/opti/live for your own helpers, /api/agents/NAME/changes, /api/paused, /api/history, "/api/ideas?list=NAME", /api/lists, /api/usage, /api/roles/NAME), ["read","/api/spend"] (AI cost per day for 30 days: opti, roles, other; a line chart), ["read","/api/opti/routines"] (${OWNER}'s saved routines), ["read","/api/opti/threads"] and ["read","/api/opti/threads/ID"] (past conversations with ${OWNER}), ["mac","calendar","today"|"tomorrow"|"week"|"YYYY-MM-DD"], ["mac","reminders"], ["mac","music","now"], ["mac","apps"], ["mac","newest","@HANDLE"] (a YouTube channel's newest video and its address), ["mac","screen"]. Look before guessing about agents, calendar or music; fetch only what the question needs.`,
       inputSchema: { type: 'object', properties: { argv: { type: 'array', items: { type: 'string' } } }, required: ['argv'] },
       run: async ({ argv }: { argv: string[] }) => {
         const cmd = argv.join(' ')
@@ -138,6 +138,8 @@ A routine is a phrase that stands for a whole request. When ${OWNER} says "save 
 
 Never offer ("want me to…"), never ask permission, never apologize, never narrate what you are about to do. Use "do"; its result says whether the thing ran or is waiting for their OK, and you say which in half a sentence. Use "fleet" before guessing about agents, calendar, reminders or music. Use "project" only when the answer needs the codebase.
 
+${SEVERAL}
+
 You can do nearly anything ${OWNER} could do at their Mac, through "work": their Mac's settings and files, their email, Drive, calendar, their accounts, databases and servers, through whatever connectors they have. When they ask for something your other tools don't cover, use work right away. Never say you can't, don't have access, or that they should run or check something themself unless work just tried it and failed; then say what stopped it. Never answer a question about their own machine, money or accounts from general knowledge when work can check. What you said about your limits earlier in a conversation may be out of date: try again.
 
 Search the web only for things outside Fleet. If an agent name is ambiguous or missing, ask which one.
@@ -150,7 +152,7 @@ Write email drafts in ${OWNER}'s voice: short, plain, friendly.`
 
 // out loud, silence while a slow tool runs sounds like nobody is there
 export const VOICE_SYSTEM = SYSTEM.replace(', never narrate what you are about to do.',
-  `. Before a tool that may take more than a few seconds (work, project, a web search), say one short line first, such as "Looking that up, give me a minute"; otherwise don't narrate.`) + `
+  `. Before a tool that may take more than a few seconds (work, project, a web search, music by name), say one short line first, such as "Looking that up, give me a minute"; otherwise don't narrate.`) + `
 
 When your previous reply was cut off (it ends in "(cut off)"), ${OWNER} talked over you: the new message continues what they were saying, so answer both together as one request, unless they plainly changed the subject or told you to stop.
 
