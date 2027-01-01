@@ -12,15 +12,15 @@ struct FlowView: View {
     @State private var skipped: Set<String> = []
 
     private var agents: [Agent] { fleet.agents.filter(\.controllable) }
-    /// In the round and waiting for you, in the list's order.
-    private var waiting: [String] { agents.filter { round.contains($0.name) && ($0.status == .needsYou || $0.status == .crashed) }.map(\.name) }
+    /// In the round and waiting for you.
+    private var waiting: [String] { Self.waiting(agents.filter { round.contains($0.name) }) }
 
     var body: some View {
         NavigationStack {
             Group {
                 if !started { picker }
                 else if let current { AgentDetail(name: current).id(current) }
-                else { ContentUnavailableView("Nobody in the round needs you", systemImage: "checkmark.circle", description: Text("The next one to ask opens here on its own.")) }
+                else { ContentUnavailableView("Nobody in the round is waiting for you", systemImage: "checkmark.circle", description: Text("The next one to ask or finish opens here on its own.")) }
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
@@ -40,7 +40,7 @@ struct FlowView: View {
         .interactiveDismissDisabled(started)
         .onAppear {
             let live = Set(agents.map(\.name)), last = Set(saved.split(separator: "\n").map(String.init)).intersection(live)
-            round = last.isEmpty ? Set(agents.filter { $0.status == .needsYou }.map(\.name)) : last
+            round = last.isEmpty ? Set(Self.waiting(agents)) : last
         }
         // your reply set it working (or it ended): on to the next
         .onChange(of: waiting) { if started, current == nil || !waiting.contains(current!) { next() } }
@@ -59,6 +59,12 @@ struct FlowView: View {
     }
 
     private func next() { (current, skipped) = Self.pick(waiting: waiting, skipped: skipped, current: current) }
+
+    /// The ones with a question (or a crash) first, then the ones that finished their turn: done usually means the
+    /// next message is yours. One that exited can't be answered, so it is left out.
+    static func waiting(_ agents: [Agent]) -> [String] {
+        (agents.filter { $0.status == .needsYou || $0.status == .crashed } + agents.filter { $0.status == .done && $0.pid != nil }).map(\.name)
+    }
 
     /// The next one waiting that you have not skipped this lap; when every waiting one was skipped, a new lap starts.
     /// With nobody else waiting you stay on the one you are on, if it still is.

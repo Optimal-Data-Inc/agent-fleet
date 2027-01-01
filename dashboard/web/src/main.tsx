@@ -13,7 +13,7 @@ import { Hud } from './hud.tsx'
 import { AREAS, areasFor, loadAreas, notePrompt } from './areas.ts'
 import { AllNotesPane, ChecklistsPane, IdeaDetail, IdeasHome, IdeasPane, ImportNotes, PRIORITY, PriorityPane, QuickCapture, SortMode, everyOpen, showEvery } from './ideas.tsx'
 import { DOC_VIEWS, docHash, DocsMap, DocsPane, NoteView, type DocView } from './docs.tsx'
-import { flowOpens } from './groups.ts'
+import { flowQueue, turnKey } from './groups.ts'
 import { badgeLabel, TABS, tabFor, type Tab } from './nav.ts'
 import { SettingsPage } from './settings.tsx'
 import { RoleView, ShareView, TeamPane } from './team.tsx'
@@ -147,14 +147,15 @@ function App() {
     addEventListener('fleet-areas', load)
     return () => removeEventListener('fleet-areas', load)
   }, [])
-  // Flow: while it is on, an agent that needs you opens on its own, and the next one once you have answered it
+  // Flow: while it is on, an agent that needs you or is done opens on its own, and the next one once you have answered or skipped it
   const [flow, setFlow] = useState(false)
-  const toggleFlow = () => { setFlow(!flow); setToast(flow ? 'Flow is off.' : 'Flow is on: each agent that needs you opens on its own.') }
+  const [skipped, setSkipped] = useState(new Set<string>())
+  const queue = flow ? flowQueue(all, skipped) : []
+  const inFlow = (name: string) => queue.some(a => a.name === name)
+  const toggleFlow = () => { setFlow(!flow); setSkipped(new Set()); setToast(flow ? 'Flow is off.' : 'Flow is on: each agent that needs you or is done opens on its own.') }
   useEffect(() => {
-    if (!flow || (route.view === 'agent' && all.find(a => a.name === route.a)?.status === 'needs_you')) return
-    const next = all.find(a => a.controllable && a.status === 'needs_you')
-    if (next) go(`#/agent/${enc(next.name)}`)
-  }, [flow, all, route])
+    if (queue.length && !(route.view === 'agent' && inFlow(route.a))) go(`#/agent/${enc(queue[0].name)}`)
+  }, [queue, route])
   const teamQuestions = (team.data ?? []).reduce((n, r) => n + r.questions, 0)
   useEffect(() => {
     document.title = needs ? `(${needs}) Fleet` : 'Fleet'
@@ -449,7 +450,8 @@ function App() {
     detail = null // Opti is mounted once below, so a conversation survives the other tabs
   } else if (agentFromRoute) {
     detail = <AgentView key={agentFromRoute.name} agent={agentFromRoute} onTerminal={() => setTerminal(agentFromRoute.name)}
-      onBack={() => { if (flow && flowOpens(all, agentFromRoute.name)) toggleFlow(); go(lastListRoute.current) }} // still on, Flow would reopen it at once
+      onBack={() => { if (inFlow(agentFromRoute.name)) toggleFlow(); go(lastListRoute.current) }} // still on, Flow would reopen it at once
+      onSkip={inFlow(agentFromRoute.name) ? () => { setSkipped(new Set(skipped).add(turnKey(agentFromRoute))); go(lastListRoute.current) } : undefined} // Flow then opens the next one, if any
       onPause={() => act(api.post(`/api/agents/${enc(agentFromRoute.name)}/pause`), () => go(isPhone() ? '#/' : lastListRoute.current))}
       onMenu={(x, y) => agentMenu(agentFromRoute, x, y)} onAdopt={() => adopt(agentFromRoute)} send={send(agentFromRoute.name)} />
   } else if (route.view === 'idea' && ideaItem) {

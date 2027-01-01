@@ -279,6 +279,17 @@ final class Stub: URLProtocol {
     #expect(FlowView.pick(waiting: [], skipped: [], current: "a").0 == nil)                 // nobody needs you
 }
 
+@Test func flowTakesQuestionsFirstThenDoneAgents() throws {
+    let base = try #require(try JSONSerialization.jsonObject(with: fixture("agents.json")) as? [[String: Any]])[0]
+    let rows: [(String, String, Any)] = [("finished", "done", 1), ("busy", "working", 1), ("exited", "done", NSNull()), ("asks", "needs_you", 1), ("broke", "crashed", NSNull())]
+    let agents = try rows.map { name, status, pid in
+        var raw = base
+        raw["name"] = name; raw["status"] = status; raw["pid"] = pid
+        return try FleetClient.decoder.decode(Agent.self, from: JSONSerialization.data(withJSONObject: raw))
+    }
+    #expect(FlowView.waiting(agents) == ["asks", "broke", "finished"])
+}
+
 @Test func allProjectsKeepsEachNoteInItsOwn() {
     let q = IdeaScope.project("sub:3", name: "Kit", list: "To do").query
     #expect(q.hasPrefix("place=sub") && q.contains("list=To%20do"))

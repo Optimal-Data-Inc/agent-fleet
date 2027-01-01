@@ -2,8 +2,14 @@
 type Row = { status: string; controllable: boolean; place?: string; project?: string | null }
 export type Group<A> = { key: string; title: string; color?: string; agents: A[] }
 
-/** Whether Flow would open this agent: it needs you, you can answer it from here, and it is in the list Flow goes through. */
-export const flowOpens = (agents: { name: string; status: string; controllable: boolean }[], name: string) => agents.some(a => a.name === name && a.controllable && a.status === 'needs_you')
+type Turn = { name: string; status: string; status_since: number; controllable: boolean; pid: number | null }
+/** One turn of one agent: skipping it in Flow lasts until the agent next asks or finishes. */
+export const turnKey = (a: Turn) => `${a.name}:${a.status_since}`
+/** The agents Flow opens, in order: the ones that need you, then the done ones (the next message is usually yours). One that exited can't be answered. */
+export const flowQueue = <A extends Turn>(agents: A[], skipped: Set<string>): A[] => {
+  const mine = agents.filter(a => a.controllable && !skipped.has(turnKey(a)))
+  return [...mine.filter(a => a.status === 'needs_you'), ...mine.filter(a => a.status === 'done' && a.pid !== null)]
+}
 
 /** Null when there is nothing to tell apart (one project with no parts in use): the list then goes by status. */
 export function projectGroups<A extends Row>(agents: A[], spots: { key: string; name: string; color: string }[], order: string[]): Group<A>[] | null {

@@ -613,6 +613,7 @@ export const SearchIcon = () => svg(<><circle cx="7" cy="7" r="4.5" stroke="curr
 export const StackIcon = () => svg(<><rect x="2" y="7" width="12" height="7" rx="1.8" stroke="currentColor" strokeWidth="1.4" fill="none" /><path d="M3.5 4.6h9M5 2.2h6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></>)
 export const BulbIcon = () => svg(<path d="M6 11.2C5.8 9.6 3.8 8.8 3.8 6a4.2 4.2 0 0 1 8.4 0c0 2.8-2 3.6-2.2 5.2zM6.6 14h2.8" stroke="currentColor" strokeWidth="1.4" fill="none" strokeLinecap="round" strokeLinejoin="round" />)
 export const FlowIcon = () => svg(<path d="M2.5 8V6.5A2.5 2.5 0 0 1 5 4h7.5M10.3 1.8 12.5 4l-2.2 2.2M13.5 8v1.5A2.5 2.5 0 0 1 11 12H3.5M5.7 9.8 3.5 12l2.2 2.2" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />)
+export const SkipIcon = () => svg(<path d="M3.5 3.5 9.5 8l-6 4.5zM12.5 3.5v9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />)
 export const FolderIcon = () => svg(<path d="M2 12.8V3.2h4.2l1.5 2H14v7.6z" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinejoin="round" />)
 export const DotsIcon = () => svg(<><circle cx="3" cy="8" r="1.5" fill="currentColor" /><circle cx="8" cy="8" r="1.5" fill="currentColor" /><circle cx="13" cy="8" r="1.5" fill="currentColor" /></>)
 

@@ -1,6 +1,6 @@
 import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { api, remember, type Ask, type Conversation, type LeftMessage, type LiveAgent, type Message, type Paused, type RepoChanges, type Spot, type Usage } from './api.ts'
-import { activity, age, subagentLine, ago, Avatar, isPhone, openMenu, ORDER, PauseIcon, PlusIcon, SendIcon, STATUS_LABEL, TermIcon, toolLabel, UsageMeters, useHold } from './components.tsx'
+import { activity, age, subagentLine, ago, Avatar, isPhone, openMenu, ORDER, PauseIcon, PlusIcon, SendIcon, SkipIcon, STATUS_LABEL, TermIcon, toolLabel, UsageMeters, useHold } from './components.tsx'
 import { BARE, CodeOrFile, copyText, FileOpener, FilesHere, FilesView, PATH, PathRef } from './files.tsx'
 import { untag } from './areas.ts'
 import { projectGroups } from './groups.ts'
@@ -234,8 +234,8 @@ function SubagentsView({ tool, subs }: { tool: string; subs: NonNullable<LiveAge
 
 type Tab = 'chat' | 'terminal' | 'changes' | 'files' | 'subagents'
 
-export function AgentView({ agent, onBack, onTerminal, onPause, onMenu, onAdopt, send }: {
-  agent: LiveAgent; onBack: () => void; onTerminal: () => void; onPause: () => void; onMenu: (x: number, y: number) => void
+export function AgentView({ agent, onBack, onSkip, onTerminal, onPause, onMenu, onAdopt, send }: {
+  agent: LiveAgent; onBack: () => void; onSkip?: () => void; onTerminal: () => void; onPause: () => void; onMenu: (x: number, y: number) => void
   onAdopt: () => void; send: (body: { text?: string; key?: string }) => Promise<void>
 }) {
   const [pending, setPending] = useState('')
@@ -269,6 +269,7 @@ export function AgentView({ agent, onBack, onTerminal, onPause, onMenu, onAdopt,
         )}
         {agent.controllable && (
           <div className="acts">
+            {onSkip && <button className="btn" aria-label="Skip" onClick={onSkip} title="Flow: leave this one and open the next"><SkipIcon /><span className="lbl">Skip</span></button>}
             {agent.pid !== null && <button className="btn" aria-label="Pause" onClick={onPause} disabled={!agent.session_id}
               title={agent.session_id ? 'Stop the agent, keep the conversation' : 'No resumable conversation found yet'}><PauseIcon /><span className="lbl">Pause</span></button>}
             <button className="btn term" aria-label="Terminal" onClick={onTerminal} title="Full terminal"><TermIcon /><span className="lbl">Terminal</span></button>
