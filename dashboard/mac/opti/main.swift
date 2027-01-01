@@ -12,7 +12,7 @@ final class Shell: NSObject, NSApplicationDelegate {
     enum State { case idle, holding, sending, listening, speaking } // listening/speaking: a hands-free conversation
     var state = State.idle { didSet { if state == .idle { woke = false; followup = false }; tendWake() } }
     var woke = false     // "Hey Opti" started this conversation: it closes soon after her reply
-    var followup = false // your next words come after her reply without the phrase, so they may be for someone else
+    var followup = false // your words come after or over her reply without the phrase, so they may be for someone else
     var pressedAt = Date()
     var endAfterIdle = false
     let hotkey = Hotkey()
@@ -53,7 +53,7 @@ final class Shell: NSObject, NSApplicationDelegate {
         hotkey.onEvent = { [weak self] e in if e == .pressed { self?.pressed() } else { self?.released() } }
         speech.onPartial = { [weak self] t in self?.heard(t) }
         speech.onTurnEnd = { [weak self] t in self?.turnEnded(t) }
-        speech.onInterrupt = { [weak self] in self?.interrupted() }
+        speech.onInterrupt = { [weak self] speaking in self?.interrupted(speaking: speaking) }
         speech.onHold = { [weak self] in self?.panel.hold() }
         speech.onRelease = { [weak self] in self?.panel.release() }
         speech.onError = { [weak self] m in self?.panel.note(m) }
@@ -186,8 +186,9 @@ final class Shell: NSObject, NSApplicationDelegate {
         panel.say(said, followup: followup)
         followup = false
     }
-    func interrupted() { // you talked over her, or held the key while she answered
+    func interrupted(speaking: Bool) { // you talked over her, or held the key while she answered
         panel.interrupt()
+        followup = woke && speaking // said over her voice: perhaps to someone else
         endAfterIdle = false
         state = .listening
         armQuiet()

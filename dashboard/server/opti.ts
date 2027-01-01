@@ -54,7 +54,7 @@ export type Tool = { name: string; description: string; inputSchema: Record<stri
 
 export type Hooks = {
   fleet: (argv: string[]) => Promise<ToolResult> // blocks: `mac screen` returns the screenshot itself
-  act: (a: JarvisAction) => Promise<{ ran: true; result: string } | { ran: false; proposal_id: number; waiting: string }>
+  act: (a: JarvisAction) => Promise<{ ran: true; result: string } | { ran: false; proposal_id: number; card: string; waiting: string }>
   project: (question: string) => Promise<string>
   work: (task: string) => Promise<string>
   docs: (q: { query?: string; path?: string }) => Promise<string>
@@ -151,11 +151,13 @@ Write email drafts in ${OWNER}'s voice: short, plain, friendly.`
 export const VOICE_SYSTEM = SYSTEM.replace(', never narrate what you are about to do.',
   `. Before a tool that may take more than a few seconds (work, project, a web search), say one short line first, such as "Looking that up, give me a minute"; otherwise don't narrate.`) + `
 
-When your previous reply was cut off (it ends in "(cut off)"), ${OWNER} talked over you: the new message continues what they were saying, so answer both together as one request, unless they plainly changed the subject or told you to stop.`
+When your previous reply was cut off (it ends in "(cut off)"), ${OWNER} talked over you: the new message continues what they were saying, so answer both together as one request, unless they plainly changed the subject or told you to stop.
+
+When "do" or work says something is waiting, tell ${OWNER} in plain words exactly what it will do and to which agent ("That answers checkout with yes, start the run"), since they may not be looking at the card. Waiting for their OK: a spoken yes does it. Waiting for their tap: say it needs a tap on the card. A spoken yes, "do it anyway" included, never does one of those, so never get the same thing done another way.`
 
 // A follow-up: words the open mic caught after her reply, with no "Hey Opti". She answers only behind this mark; anything else is silence.
 export const FOR_HER = '<for-opti>'
-export const FOLLOW_UP = `Your last reply finished a few seconds ago and the microphone is still on. Those words may be for you, or for someone else in the room, a phone call, or nobody. Decide which before anything else, and before using any tool.
+export const FOLLOW_UP = `The microphone stayed on after your last reply, or while you were still reading it out. Those words may be for you, or for someone else in the room, a phone call, or nobody. Decide which before anything else, and before using any tool.
 
 If they are for you (a question or request to you, more about what they asked you, an answer to something you asked), write ${FOR_HER} first and then your reply as usual.
 

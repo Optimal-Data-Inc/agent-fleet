@@ -39,7 +39,7 @@ process.env.CLAUDE_CONFIG_DIR = dir // no login there: a turn that falls through
 
 const tmux = (...a: string[]) => execFileSync('tmux', a, { encoding: 'utf8' }).trim()
 const ended = (name: string) => { try { tmux('kill-session', '-t', `=${name}`) } catch {} }
-const names = ['a', 'b', 'c', 'd', 'e'].map(x => `${me}-${x}`)
+const names = ['a', 'b', 'c', 'd', 'e', 'f'].map(x => `${me}-${x}`)
 afterAll(() => { try { tmux('-S', join(dir, `tmux-${process.getuid!()}`, 'default'), 'kill-server') } catch {} server.close() })
 
 /** One turn in which Opti does these things; what each came to. */
@@ -146,7 +146,7 @@ describe('whose agent it is', () => {
     await until(() => !agent(name))
     expect(await api('POST', '/api/agents', { name, tool: 'fake', cwd: shop, helper: { thread: t.id, task: 'x' } })).toEqual({ name })
     await until(() => agent(name))
-    expect((await does(t.id, { type: 'kill', agent: name }))[0]).toMatchObject({ ran: false, waiting: 'your OK' })
+    expect((await does(t.id, { type: 'kill', agent: name }))[0]).toMatchObject({ ran: false, waiting: 'your tap on the card' })
     expect(agent(name)).toBeDefined()
     expect(H.of(agent(name))).toBeUndefined() // and a request can't make one hers
     await tendHelpers(); await tendHelpers(Date.now() + 60_000); await tendHelpers(Date.now() + 90_000)
@@ -205,10 +205,43 @@ describe('what still waits for him', () => {
     const t = L.newThread()
     for (const device of ['web', 'routine']) {
       expect(await doesOn(device, t.id, { type: 'run', text: 'send the invoice', name: '' }, { type: 'start', name: 'x', tool: 'codex', text: 'push it' }))
-        .toMatchObject([{ ran: false, waiting: 'your OK' }, { error: expect.stringContaining('needs with_will') }])
+        .toMatchObject([{ ran: false, waiting: 'your tap on the card' }, { error: expect.stringContaining('needs with_will') }])
     }
     expect(L.pendingProposals(t.id)).toHaveLength(2)
   })
+  it('a menu: "yes" answers an everyday one, and one about something big takes a tap by every spoken route', async () => {
+    const t = L.newThread(), name = names[5]
+    await does(t.id, { type: 'start', name, text: 'forms', with_will: true })
+    await until(() => agent(name))
+    const shows = async (...lines: string[]) => {
+      tmux('send-keys', '-t', `=${name}:`, '-l', [...Array(25).fill('.'), ...lines, 'Do you want to proceed?', '1. Yes', '2. No'].join('\n') + '\n')
+      await until(() => agent(name)?.status === 'needs_you' && tmux('capture-pane', '-p', '-t', `=${name}:`).includes(lines[0]) && agent(name)!.quick_replies.length === 2)
+    }
+    const says = async (text: string, opts = {}) => {
+      const events: any[] = []
+      await runOpti(text, { threadId: t.id, voice: true, speak: false, ...opts }, e => events.push(e), new AbortController().signal)
+      return events
+    }
+    const states = () => L.proposals(t.id).map(p => p.state)
+    await shows('npm test')
+    expect((await does(t.id, { type: 'key', agent: name, key: '1' }))[0]).toMatchObject({ ran: false, card: `Press 1 in ${name}: “Yes”`, waiting: 'your OK' })
+    expect((await says('yes')).at(-1)).toMatchObject({ text: 'Done.', did: [`key ${name} 1`] })
+    await does(t.id, { type: 'key', agent: name, key: '1' }, { type: 'key', agent: name, key: '1' })
+    expect((await says('yes')).at(-1)).toMatchObject({ text: `Done. This one needs your tap: Press 1 in ${name}: “Yes”.`, did: [`key ${name} 1`] })
+    await says('no')
+    expect((await says(`tell ${name} yes`)).at(-1)).toMatchObject({ text: 'Told ' + name + ': Yes.' })
+
+    await does(t.id, { type: 'key', agent: name, key: '1' })
+    await shows('git push origin main') // the menu changed under the card
+    expect((await says('yes')).at(-1)).toMatchObject({ text: 'That one needs your tap.', did: [] })
+    for (const words of ['yes', 'sounds good to me']) expect((await says(`tell ${name} ${words}`)).at(-1).text).toMatch(/^That one needs your tap: /)
+    expect(await does(t.id, { type: 'key', agent: name, key: '1' }, { type: 'reply', agent: name, text: 'go' }))
+      .toMatchObject([{ ran: false, waiting: 'your tap on the card' }, { ran: false, waiting: 'your tap on the card' }])
+    expect((await says('do it')).at(-1).text).toMatch(/^Those need your tap: /)
+    expect(states()).toEqual(['approved', 'approved', 'declined', ...Array(5).fill('pending')])
+    await says('no')
+    expect(states()).toEqual(['approved', 'approved', 'declined', ...Array(5).fill('declined')])
+  }, 30_000)
   it('reads what is left for him from the end of the last message only', () => {
     expect(H.needsOk('Fixed it.\n\n**NEEDS OK:** Email Sam:\n\nHi Sam')).toEqual({ rest: 'Fixed it.', ask: 'Email Sam:\n\nHi Sam' })
     expect(H.needsOk('Nothing here needs OK: all done.')).toEqual({ rest: 'Nothing here needs OK: all done.', ask: '' })

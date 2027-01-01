@@ -86,7 +86,7 @@ final class Speech {
     var onTurnEnd: (String) -> Void = { _ in }   // hands-free only: the pause rule or "go ahead" decided you're done
     var onHold: () -> Void = {}                  // hands-free, her turn: your first word, she waits for a second
     var onRelease: () -> Void = {}               // no second word came: she goes on
-    var onInterrupt: () -> Void = {}             // you talked over her
+    var onInterrupt: (Bool) -> Void = { _ in }   // you talked over her; true: while she was reading out her reply
     var onError: (String) -> Void = { _ in }     // recognizer errors, and the one-time "no on-device speech" notice
     var settings = PauseSettings()
     private(set) var handsFree = false
@@ -266,9 +266,10 @@ final class Speech {
     }
     func interrupt() {
         doubt?.cancel(); held = false // the page drops her audio, so there is nothing to let go
+        let speaking = turn == .speaking
         turn = .yours
         lastWordsAt = Date()
-        onInterrupt()
+        onInterrupt(speaking)
         if !said.isEmpty { onPartial(said) }
     }
 

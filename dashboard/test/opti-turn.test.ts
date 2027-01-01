@@ -217,18 +217,92 @@ describe('a follow-up: heard after her reply, without "Hey Opti"', () => {
     expect(L.pendingProposals(t.id)).toHaveLength(1)
   })
 
-  it('"undo", and a no to the card she just showed, stay instant', async () => {
+  it('"undo" stays instant', async () => {
     const t = asked(), brain = vi.fn(async () => ({ text: '', usd: 0 }))
     optiDeps.brain = brain
     expect((await overhear('undo that', t)).at(-1)).toMatchObject({ type: 'done', brain: 'instant', text: expect.stringMatching(/^(Undone|Nothing of mine)/) }) // earlier tests left an idea to undo
-    L.addMessage(t, 'bot', 'That needs your OK.', { proposals: [L.propose(t.id, { type: 'kill', agent: 'nobody' } as any)] })
-    expect((await overhear('no', t)).at(-1)).toMatchObject({ type: 'done', brain: 'instant', text: 'Cancelled.' })
     expect(brain).not.toHaveBeenCalled()
+  })
+
+  it('a yes or no to the card she just showed counts once she judges it was for her', async () => {
+    const t = asked(), card = (type: string) => {
+      const p = L.propose(t.id, { type, agent: 'nobody', text: '' } as any)
+      L.addMessage(t, 'bot', 'That is waiting.', { proposals: [p] })
+      return () => L.proposal(p.id)!.state
+    }
+    const pause = card('pause')
+    let context = ''
+    optiDeps.brain = async o => { context = o.context; await o.hooks.act({ type: 'idea', text: 'x', list: '' } as any).catch(() => {}); return { text: '', usd: 0 } }
+    for (const w of ['yes', 'no']) expect(await overhear(w, t)).toEqual([ignored])
+    expect(context).toContain('Waiting on a card you showed with your last reply: Pause nobody.')
+    expect(pause()).toBe('pending')
+    optiDeps.brain = async o => { expect(o.addressed!()).toBe(false); return { text: '', usd: 0 } }
+    const events = await overhear('yes', t, { interrupts: true })
+    expect(events.map(e => e.type)).toEqual(['start', 'text', 'audio', 'done'])
+    expect(events.at(-1)).toMatchObject({ brain: 'instant', text: 'Done.' })
+    expect(pause()).toBe('approved')
+    const kill = card('kill')
+    expect((await overhear('yes', t)).at(-1)).toMatchObject({ text: 'That one needs your tap.' })
+    expect(kill()).toBe('pending')
+    expect((await overhear('no', t)).at(-1)).toMatchObject({ text: 'Cancelled.' })
+    expect(kill()).toBe('declined')
+  })
+
+  it('words that cut in on her are judged too, and she is told they did', async () => {
+    const t = asked(), told: string[] = []
+    optiDeps.brain = async o => { expect(o.followup).toBe(true); told.push(o.context); return { text: '', usd: 0 } }
+    expect(await overhear('hey did you eat yet', t, { interrupts: true })).toEqual([ignored])
+    expect(told[0]).toContain('If they are for you, they continue or redirect')
+    expect(told[0]).not.toContain('Will cut in before')
+    expect(L.messages(t.id)).toHaveLength(2)
   })
 
   it('a turn that is not a follow-up is never held back', async () => {
     optiDeps.brain = async o => { expect(o.followup).toBeFalsy(); o.emit({ type: 'text', text: 'Hi.' }); return { text: 'Hi.', usd: 0 } }
     expect((await overhear('hello there', asked(), { followup: undefined })).map(e => e.type)).toEqual(['start', 'text', 'audio', 'done'])
+  })
+})
+
+describe('a yes', () => {
+  const kill = { type: 'kill', agent: 'importer', text: '' } as any, pause = { type: 'pause', agent: 'ui', text: '' } as any
+  const states = (id: number) => L.proposals(id).map(p => p.state)
+  const last = async (said: string, id: number, voice = true) => {
+    const events: Event[] = []
+    await runOpti(said, { threadId: id, voice, speak: false }, e => events.push(e), new AbortController().signal)
+    return events.at(-1) as Extract<Event, { type: 'done' }>
+  }
+
+  it('settles everyday cards, leaves big ones for a tap and says so, spoken or typed', async () => {
+    for (const voice of [true, false]) {
+      const id = L.newThread().id
+      L.propose(id, pause); L.propose(id, { type: 'start', agent: '', text: 'look at the forms', tool: 'codex' } as any)
+      expect((await last('yes', id, voice)).text).toBe('Done, all 2.')
+      expect(states(id)).toEqual(['approved', 'approved'])
+      L.propose(id, pause); L.propose(id, kill)
+      expect((await last('go ahead', id, voice)).text).toBe('Done. This one needs your tap: Stop importer for good.')
+      expect(states(id).slice(2)).toEqual(['approved', 'pending'])
+      expect((await last('ok', id, voice))).toMatchObject({ text: 'That one needs your tap.', did: [] })
+      L.propose(id, { type: 'run', text: 'Send Sam the invoice.' } as any)
+      expect((await last('yes', id, voice)).text).toBe('Those need your tap: Stop importer for good; Send Sam the invoice.')
+      expect(states(id).slice(3)).toEqual(['pending', 'pending'])
+    }
+  })
+  it('no declines both kinds', async () => {
+    const id = L.newThread().id
+    L.propose(id, pause); L.propose(id, kill)
+    expect((await last('no', id)).text).toBe('Cancelled.')
+    expect(states(id)).toEqual(['declined', 'declined'])
+  })
+  it('"do it anyway" gets another card, never the thing itself', async () => {
+    const id = L.newThread().id, out: unknown[] = []
+    L.propose(id, kill)
+    optiDeps.brain = async o => {
+      for (const a of [kill, { type: 'start', text: 'stop the importer agent', with_will: true }, { type: 'run', text: 'stop importer' }]) out.push(await o.hooks.act(a as any))
+      return { text: '', usd: 0 }
+    }
+    await last('do it anyway', id)
+    expect(out).toMatchObject(Array(3).fill({ ran: false, waiting: 'your tap on the card' }))
+    expect(states(id)).toEqual(Array(4).fill('pending'))
   })
 })
 

@@ -159,11 +159,24 @@ export const deleteThread = (id: number) => {
 
 export type Proposal = { id: number; thread_id: number; action: string; summary: string; state: 'pending' | 'approved' | 'declined'; result: string | null; created_at: number }
 
-export type Source = 'spoken' | 'inferred'
 // Stopping an agent, answering its menu, and 'run' (what `work` won't do alone: send, pay, delete, change something live) wait for your OK.
-// Everything else runs at once. Something you said yourself ("tell checkout yes") never asks.
+// Everything else runs at once.
 const ASK = new Set(['key', 'kill', 'run'])
-export const needsApproval = (a: JarvisAction, source: Source = 'inferred') => source === 'inferred' && ASK.has(a.type)
+export const needsApproval = (a: JarvisAction) => ASK.has(a.type)
+
+// A microphone can't tell your voice from a friend's or a video's, so a "yes", spoken or typed, settles only what is easily undone.
+const EVERYDAY = new Set(['key', 'reply', 'start', 'pause'])
+// GATED in ai.ts, as words. Letters decide where a word ends, so send_message counts and "shipping" doesn't.
+// shortcut: words, so a script that does one of these under another name passes; ask a model if that bites
+const GATED_WORDS = new RegExp(`(?<![a-z])(${['send(s|ing)?', 'e-?mail(s|ing)?', 'post(s|ing)?', 'repl(y|ies|ying) to', 'invit(e|es|ing)', 'shar(e|es|ing)', 'publish(es|ing)?', 'tweet', 'submit(s|ting)?',
+  'spend(s|ing)?', 'pay(s|ing|ments?)?', 'buy(s|ing)?', 'purchas(e|es|ing)', 'money', 'transfer(s|ring)?', 'refund(s|ing)?', 'charg(e|es|ing)',
+  'delet(e|es|ing)', 'remov(e|es|ing)', 'rm', 'rmdir', 'unlink', 'trash', 'eras(e|es|ing)', 'wip(e|es|ing)', 'drop(s|ping)?', 'truncate', 'overwrit(e|es|ing)', 'uninstall', 'reset --hard', 'discard', 'clean -[a-z]+',
+  'stop(s|ping)?', 'p?kill(s|all|ing)?', 'terminat(e|es|ing)', 'shut ?down', 'reboot', 'sudo',
+  'push(es|ing)?', 'force-push', 'merg(e|es|ing)', 'deploy(s|ing|ments?)?', 'releas(e|es|ing)', 'ship(s|ping it)?', 'prod(uction)?', 'go(es|ing)? live', 'live site', 'migrat(e|es|ing|ions?)', 'insert into', 'update \\S+ set', 'alter table', 'dns'].join('|')})(?![a-z])`, 'i')
+/** Only a tap on its card may do this. `asking`: what an agent's screen shows when this answers it, null when that can't be read. A key's text is the option it picks. */
+export const needsTap = (a: JarvisAction, asking: string | null = '') =>
+  !EVERYDAY.has(a.type) || asking === null || GATED_WORDS.test(`${a.text}\n${asking}`)
+    || (a.type === 'key' && /don.?t ask|always|bypass|auto-?(accept|approve)|allow all/i.test(a.text)) // that yes would cover every later one too
 
 // app names end up inside AppleScript strings in the CLI, so only plain names get through
 const appName = (app: string) => { if (!/^[\w .&'-]{1,60}$/.test(app)) throw new Error('unsafe app name'); return app }
@@ -200,7 +213,7 @@ export function summarize(a: JarvisAction): string {
   if (a.type === 'run') return a.text
   if (a.type === 'start') return `Start a ${a.tool ? a.tool[0].toUpperCase() + a.tool.slice(1) : 'Claude'} agent${a.name ? ` called ${a.name}` : ''}${a.model ? ` (${a.model})` : ''}: “${a.text.slice(0, 160)}”`
   if (a.type === 'reply') return `Send to ${a.agent}: “${a.text.slice(0, 160)}”`
-  if (a.type === 'key') return `Press ${a.key} in ${a.agent}`
+  if (a.type === 'key') return `Press ${a.key} in ${a.agent}${a.text ? `: “${a.text}”` : ''}`
   if (a.type === 'pause') return `Pause ${a.agent}${a.text ? ` until ${a.text}` : ''}`
   if (a.type === 'kill') return `Stop ${a.agent} for good`
   if (a.type === 'idea_edit') return `Delete the idea “${ideaText(a.edit?.id)}”`
@@ -301,7 +314,7 @@ export function instant(said: string, agents: Agent[]): JarvisReply | null {
       const no = /^(no|nope|don'?t|stop|cancel|deny)$/i.test(reply)
       const pick = a.quick_replies.find(q => q.key === reply)
         ?? (yes ? a.quick_replies.find(q => /^yes\b/i.test(q.label)) : no ? a.quick_replies.find(q => /^no\b/i.test(q.label)) : undefined)
-      if (pick) return { say: `Told ${a.name}: ${pick.label}.`, actions: [action({ type: 'key', agent: a.name, key: pick.key })] }
+      if (pick) return { say: `Told ${a.name}: ${pick.label}.`, actions: [action({ type: 'key', agent: a.name, key: pick.key, text: pick.label })] }
       if (a.quick_replies.length && (yes || no)) return null // a menu without an obvious yes/no option: let Claude read it
       return { say: `Sent to ${a.name}.`, actions: [action({ type: 'reply', agent: a.name, text: reply })] }
     }

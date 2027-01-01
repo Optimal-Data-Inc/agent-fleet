@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 
 process.env.FLEET_DIR = mkdtempSync(join(tmpdir(), 'fleet-jarvis-'))
 writeFileSync(join(process.env.FLEET_DIR, 'config.json'), JSON.stringify({ port: 1, key: 'k', owner: 'Will' }))
-const { isGoodbye, instant, findAgent, summary, remember, memory, forget, readMemory, setMemory, SECTIONS, approvalWord, threadFor, newThread, addMessage, threads, messages, propose, pendingProposals, settleProposal, summarize, wantsRanking, needsApproval, macArgv, instantMac, history, addTurns, setMusicPaused, thread, deleteThread } = await import('../server/opti-local.ts')
+const { isGoodbye, instant, findAgent, summary, remember, memory, forget, readMemory, setMemory, SECTIONS, approvalWord, threadFor, newThread, addMessage, threads, messages, propose, pendingProposals, settleProposal, summarize, wantsRanking, needsApproval, needsTap, macArgv, instantMac, history, addTurns, setMusicPaused, thread, deleteThread } = await import('../server/opti-local.ts')
 
 const agent = (name: string, extra: object = {}) => ({
   name, controllable: true, tool: 'claude', pid: 1, cwd: '', task: '', age_s: 1, session_id: '', status: 'working', status_since: 0,
@@ -67,6 +67,7 @@ describe('conversations and approvals', () => {
     settleProposal(p.id, 'approved', 'started checkout-fix')
     expect(pendingProposals(t.id)).toHaveLength(0)
     expect(summarize({ type: 'key', agent: 'importer', key: '1' } as any)).toBe('Press 1 in importer')
+    expect(summarize({ type: 'key', agent: 'importer', key: '1', text: 'Yes, start it' } as any)).toBe('Press 1 in importer: “Yes, start it”')
   })
   it('understands yes and no', () => {
     for (const y of ['yes', 'Yeah.', 'do it', 'go ahead', 'sure', 'approve it', 'yes please']) expect(approvalWord(y)).toBe('yes')
@@ -161,8 +162,18 @@ describe('policy', () => {
     expect(needsApproval(a('idea_edit', { edit: { id: 1, text: '', notes: '', list: '', done: 'delete', priority: '' } }))).toBe(false)
     for (const command of ['event', 'remind', 'draft', 'music_play', 'open_app']) expect(needsApproval(a('mac', { mac: { command } }))).toBe(false)
   })
-  it('spoken commands never ask', () => {
-    expect(needsApproval(a('kill'), 'spoken')).toBe(false)
+  it('a yes settles only what is easily undone; the rest takes a tap', () => {
+    for (const t of ['start', 'pause', 'reply']) expect(needsTap(a(t))).toBe(false)
+    expect(needsTap(a('key', { text: 'Yes, start it' }), 'Start the 30 s pace run?')).toBe(false)
+    for (const t of ['kill', 'run', 'idea_edit', 'mac', 'role', 'something new']) expect(needsTap(a(t))).toBe(true)
+  })
+  it('an everyday kind that would reach someone, spend, delete or go live takes a tap', () => {
+    const key = (asks: string | null, text = 'Yes') => needsTap(a('key', { text }), asks)
+    for (const asks of ['git push origin main\nDo you want to proceed?', 'rm -rf build', 'mcp__claude_ai_Gmail__send_message', 'Delete the old branch?', 'vercel deploy --prod', 'Run the migration?', 'Pay the invoice?', 'DROP TABLE users', 'kill 4312']) expect(key(asks), asks).toBe(true)
+    for (const asks of ['Show shipping options?', 'npm test\nDo you want to proceed?', 'Postgres or SQLite?', 'Which form layout?']) expect(key(asks), asks).toBe(false)
+    expect(key(null)).toBe(true) // its screen can't be read
+    expect(key('npm test', "Yes, and don't ask again for npm commands")).toBe(true)
+    expect(needsTap(a('start', { text: 'email Sam the numbers' }))).toBe(true)
   })
 })
 

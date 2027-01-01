@@ -25,7 +25,7 @@ import { claimPairCode, newPairCode } from './pair.ts'
 import { alerts, answerAsk, ingestHook, lateAnswer, list, looked, openAsk, poll, pollAsk, startPolling } from './state.ts'
 import { config, dailyBackup, db, FLEET_BIN, FLEET_DIR, MAC_DEFAULTS, macSettings, OWNER, saveConfig } from './store.ts'
 import { capture, killSession, run, sendKey, sendText, sessionKey } from './tmux.ts'
-import { AFTER_RESET, liveTail } from './detect.ts'
+import { AFTER_RESET, liveTail, tail } from './detect.ts'
 import { usage } from './usage.ts'
 import { models } from './models.ts'
 import { kokoroInstalled, speech } from './tts.ts'
@@ -276,6 +276,16 @@ function jarvisContext() {
   return `Projects: ${all || 'none'}\nAgents:\n${agents.join('\n') || '- none running'}\nIdea lists: ${lists}\nTeam (scheduled roles):\n${roles.join('\n') || '- none'}\nTime: ${new Date().toLocaleString()}`
 }
 
+/** What an agent is asking, off its screen, when this answers it: '' when it answers nothing, null when that can't be read or the option is no longer there. */
+async function asking(a: JarvisAction): Promise<string | null> {
+  const x = list().find(x => x.name === a.agent && x.controllable)
+  if (a.type === 'key' && x?.quick_replies.find(q => q.key === a.key)?.label !== (a.text || null)) return null
+  if (!x || (a.type !== 'key' && !(a.type === 'reply' && (x.status === 'needs_you' || L.approvalWord(a.text) === 'yes')))) return ''
+  const screen = tail(await capture(x.name).catch(() => ''), 25)
+  return screen ? `${x.message}\n${screen}` : null
+}
+const tapOnly = async (a: JarvisAction) => L.needsTap(a, await asking(a))
+
 /** Carry out one action. Anything Claude wants to do to an agent only gets here after you approve it. */
 async function doAction(a: JarvisAction, turn = Date.now(), thread?: number): Promise<string> {
   const target = a.agent ? list().find(x => x.name === a.agent && x.controllable) : undefined
@@ -377,6 +387,8 @@ const DEVICE: Record<string, string> = {
 
 // the saved reply is whole when they talked over the end of it, so only the client knows it wasn't all heard
 const CUT_IN = `\n${OWNER} cut in before hearing all of your last reply: what they say now continues or redirects what they were saying, so answer it together with their message before it.`
+// the same for a follow-up, which she still has to judge
+const CUT_IN_MAYBE = `\nThe words were heard over your last reply, before ${OWNER} had heard all of it. If they are for you, they continue or redirect what ${OWNER} was saying, so answer them together with the message before.`
 
 // Opti's one voice: Emma (Kokoro, British) made on the Mac; the Mac's own default voice until `fleet tts install` has run
 const voiceNow = (): Voice => kokoroInstalled() ? { engine: 'kokoro', voice: 'bf_emma', speed: 1.3 } : { engine: 'mac', voice: '', speed: 1 }
@@ -428,11 +440,12 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
     if (extra.end) resumeMusic(t.id) // re-read inside: a first turn pauses music after its row was loaded
     emit({ type: 'done', text, usd: extra.usd ?? 0, end: extra.end ?? false, did, undo: m.undo, brain })
   }
+  const show = (p: O.Proposal) => { proposals.push(p); emit({ type: 'ask', proposal: p }) }
   const say = (text: string, extra: { end?: boolean } = {}) => { if (!forHer) begin(); out({ type: 'text', text }); return finish(text, 'instant', extra) }
 
   if (opts.voice && said.length > VOICE_MAX) return forHer ? say('That was too long for me, say it in two parts.') : ignore()
 
-  // "next", "stop" or "open the door" in a follow-up may be for someone else, so she decides: only "undo" and a yes or no to the card she just showed stay instant
+  // "next", "stop" or "open the door" in a follow-up may be for someone else, so she decides: only "undo" stays instant
   const command = opts.followup ? '' : said
   if (L.isGoodbye(command)) return say(['Later.', 'Go.', "I'm here if you need me."][Math.floor(Math.random() * 3)], { end: true })
 
@@ -447,9 +460,34 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
   const pending = L.pendingProposals(t.id).filter(p => { const a = JSON.parse(p.action) as JarvisAction; return (!opts.followup && (a.type !== 'run' || !a.name)) || shown.has(p.id) })
   const word = pending.length ? L.approvalWord(said) : null
   if (word) {
-    for (const p of pending) did.push(await settle(p, word === 'yes', turn))
-    await poll()
-    return say(word === 'yes' ? (pending.length === 1 ? 'Done.' : `Done, all ${pending.length}.`) : 'Cancelled.')
+    if (opts.followup) { // the same judgment as anything else heard then, and nothing but the judgment: no tools, no words
+      let hers = false
+      const context = `${jarvisContext()}\nWaiting on a card you showed with your last reply: ${pending.map(p => p.summary).join('; ')}. A yes or no may be the answer to it.${opts.interrupts ? CUT_IN_MAYBE : ''}`
+      const no = async () => { throw new Error('not now') }
+      if (aiOrder()[0] === 'claude' && !aiStatus().claude) {
+        await optiDeps.brain({ said, thread: t, context, memory: '', hooks: { fleet: no, act: no, project: no, work: no, docs: no }, emit: () => {}, signal, voice: true, followup: true, addressed: () => { hers = true; return false } })
+          .catch(e => { if (!signal.aborted) console.error('opti:', (e as Error).message) })
+      }
+      if (signal.aborted) return
+      if (!hers) return ignore()
+      begin()
+    }
+    const big: L.Proposal[] = []
+    const answered = new Set<string>() // one yes, one answer per agent: a second key would land on whatever it asks next
+    let n = 0
+    for (const p of pending) {
+      if (L.proposal(p.id)?.state !== 'pending') continue // tapped meanwhile
+      const a = JSON.parse(p.action) as JarvisAction, answers = a.type === 'key' || a.type === 'reply'
+      if (word === 'yes' && ((answers && answered.has(a.agent)) || await tapOnly(a))) { big.push(p); continue }
+      if (answers) answered.add(a.agent)
+      did.push(await settle(p, word === 'yes', turn))
+      n++
+    }
+    if (n) await poll()
+    for (const p of big) show({ id: p.id, summary: p.summary, state: 'pending' }) // the card again, where the tap is needed
+    const which = big.map(p => p.summary.replace(/\s+/g, ' ').slice(0, 100).replace(/[.\s]+$/, '')).join('; ')
+    if (big.length) return say(n ? `Done. ${big.length === 1 ? 'This one needs' : 'These need'} your tap: ${which}.` : big.length === 1 ? 'That one needs your tap.' : `Those need your tap: ${which}.`)
+    return say(word === 'yes' ? (n > 1 ? `Done, all ${n}.` : 'Done.') : 'Cancelled.')
   }
 
   // "what should I do next?" / "rank my notes": the ranker sets priorities on every open idea (claude -p, as before)
@@ -468,9 +506,16 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
     catch (e) { return say((e as Error).message) }
   }
 
-  // things you said directly ("tell checkout yes") happen right away
+  // things you said directly ("tell checkout yes") happen right away, unless they say yes to something only a tap may
   const quick = L.instant(command, list())
   if (quick) {
+    for (const a of quick.actions) {
+      const asked = await asking(a)
+      if (asked === '' || !L.needsTap(a, asked)) continue
+      const p = L.propose(t.id, a)
+      show(p)
+      return say(`That one needs your tap: ${p.summary}.`)
+    }
     for (const a of quick.actions) did.push(await doAction(a, turn).catch(e => `couldn't ${a.type}: ${(e as Error).message}`))
     if (quick.actions.length) await poll()
     return say(quick.say)
@@ -484,7 +529,7 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
   if (first && opts.voice && !opts.followup) fleet(['mac', 'music', 'now']).then(async now => { if (/^playing/i.test(now)) { await fleet(['mac', 'music', 'pause']); L.setMusicPaused(t.id, true) } }).catch(() => {})
 
   const project = config.cwd && existsSync(config.cwd) ? config.cwd : homedir()
-  const context = jarvisContext() + (DEVICE[opts.device ?? ''] ?? '') + (opts.voice && opts.interrupts ? CUT_IN : '')
+  const context = jarvisContext() + (DEVICE[opts.device ?? ''] ?? '') + (opts.voice && opts.interrupts ? (opts.followup ? CUT_IN_MAYBE : CUT_IN) : '')
   const hooks: O.Hooks = {
     fleet: async argv => {
       const printed = await fleet(argv)
@@ -494,17 +539,20 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
       return [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } }, { type: 'text', text: 'Your screen right now.' }]
     },
     act: async a => {
+      if (a.type === 'key') a = { ...a, text: list().find(x => x.name === a.agent)?.quick_replies.find(q => q.key === a.key)?.label ?? '' } // the card says what it picks
       if (opts.device === 'routine' && (a.type === 'routine' || a.type === 'remember' || a.type === 'forget')) throw new Error('a scheduled run cannot change routines or memory')
       acted = true
       const menu = a.type === 'reply' && !!list().find(x => x.name === a.agent)?.quick_replies.length // text there picks an option: that's your answer to give
       const alone = opts.device === 'routine' && ((a.type === 'start' && a.with_will) || a.type === 'reply' || a.type === 'pause') // nobody is watching
       const hers = !!helpers.of(list().find(x => x.name === a.agent))
       if (hers && a.type === 'pause') throw new Error("a helper can't be paused: it would come back without its limits. Stop it instead")
-      if ((L.needsApproval(a, 'inferred') && !(hers && a.type === 'kill')) || menu || alone) {
+      const asked = await asking(a), tap = L.needsTap(a, asked)
+      // "do it anyway" while a card waits for a tap: handing the same thing to an agent is no way around it
+      const around = tap && (a.type === 'reply' || (a.type === 'start' && !!a.with_will)) && (await Promise.all(L.pendingProposals(t.id).map(p => tapOnly(JSON.parse(p.action))))).some(Boolean)
+      if ((L.needsApproval(a) && !(hers && a.type === 'kill')) || menu || alone || (tap && asked !== '') || around) {
         const p = L.propose(t.id, a)
-        proposals.push(p)
-        emit({ type: 'ask', proposal: p })
-        return { ran: false, proposal_id: p.id, waiting: 'your OK' }
+        show(p)
+        return { ran: false, proposal_id: p.id, card: p.summary, waiting: tap ? 'your tap on the card' : 'your OK' }
       }
       const result = await doAction(a, turn, t.id)
       did.push(result)
@@ -517,7 +565,7 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
       const r = await operate(task, project, signal)
       if (!r.needs_ok.trim()) return r.answer
       await hooks.act({ type: 'run', agent: '', text: r.needs_ok.trim(), key: '', tool: '', model: '', effort: '', list: '', name: '' })
-      return `${r.answer}\n\nNot done yet, a card is waiting for ${OWNER}'s OK: ${r.needs_ok.trim()}`
+      return `${r.answer}\n\nNot done yet, a card is waiting for ${OWNER}'s tap: ${r.needs_ok.trim()}`
     },
     docs: q => docs.lookup(...openDocs(), q),
   }
@@ -554,7 +602,8 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
   if (signal.aborted) { saveCut(answer.value.say, 'offline'); return }
   for (const a of answer.value.actions) await hooks.act(a).catch(e => did.push(`couldn't ${a.type}: ${(e as Error).message}`))
   if (answer.provider !== 'claude') did.push(`answered by ${answer.provider[0].toUpperCase()}${answer.provider.slice(1)}`)
-  const reply = answer.value.say
+  // out loud, a card nobody described can't be answered with a yes
+  const reply = opts.voice && proposals.length ? `${answer.value.say} Waiting for you: ${proposals.map(p => p.summary).join('; ')}`.trim() : answer.value.say
   out({ type: 'text', text: reply })
   return finish(reply, 'offline', { end: !!answer.value.end })
 }
@@ -608,7 +657,7 @@ async function reportHelper(h: helpers.Helper, a: ReturnType<typeof decoratedAge
   const card = ask ? L.propose(t.id, { type: 'run', agent: '', text: ask, key: '', tool: '', model: '', effort: '', list: '', name }) : null
   const report_id = L.addMessage(t, 'bot', say, { did: [`${name} ${verb}`], brain: 'claude', ...(card ? { proposals: [card] } : {}) })
   helpers.update(h.id, { thread_id: t.id, report_id, state: what === 'stuck' ? 'stuck' : what === 'gone' ? 'closed' : 'reported' })
-  L.addTurns(t.id, [{ role: 'assistant', content: card ? `${say}\n(A card is waiting for ${OWNER}'s OK: ${ask})` : say }])
+  L.addTurns(t.id, [{ role: 'assistant', content: card ? `${say}\n(A card is waiting for ${OWNER}'s tap: ${ask})` : say }])
   pushAll({ title: `Opti: ${name} ${verb}`, body: say.slice(0, 600), url: `/#/opti/thread/${t.id}`, tag: `helper-${h.id}` }, what === 'stuck' ? { agent: name, since: a!.status_since } : {})
     .catch(e => console.error('helper push:', e))
   if (what === 'done' || what === 'failed') await closeHelper(h)

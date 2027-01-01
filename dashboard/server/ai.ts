@@ -254,6 +254,7 @@ export const NEEDS_OK = [
     // other agents and Opti herself: a way to have someone unrestricted do it, or to say "yes" to a card
     'fleet new', 'fleet unpause', 'fleet adopt', 'fleet ask', 'fleet role', 'tmux new-session', 'tmux send-keys', 'tmux paste-buffer', 'tmux kill-session', 'tmux kill-server', 'claude', 'codex', 'cursor-agent',
     'gh pr merge', 'shutdown', 'reboot'].map(c => `Bash(${c} *)`),
+  'Bash(*proposals/*/approve*)', // the tap itself
   ...['send_message', 'reply', 'forward', 'trash_message', 'trash_thread', 'delete_draft'].map(t => `mcp__claude_ai_Gmail__${t}`),
   'mcp__claude_ai_Google_Calendar__delete_event',
   ...['share_file', 'trash_file', 'request_access'].map(t => `mcp__claude_ai_Google_Drive__${t}`),

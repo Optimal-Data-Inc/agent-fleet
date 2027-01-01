@@ -215,8 +215,9 @@ shows what it needs, and `fleet role NAME answer N TEXT`, `tell TEXT` and `run` 
 - **It does things right away.** Ideas, notes, music, calendar, reminders, email drafts (never sent),
   apps and windows happen as you ask. So does starting, messaging or pausing an
   agent, and stopping a helper of her own. Stopping any other agent, answering its menu, reaching another person, spending, deleting, or changing something live
-  shows an **Approve / No** card first; "yes" or "do it" approves it. Commands you say directly
-  ("tell api yes") never ask.
+  shows an **Approve / No** card first. "Yes" or "do it", said or typed, approves the everyday ones: answering an agent's
+  menu, starting or pausing an agent. The rest need a tap on the card, and so does a menu whose question is about one of
+  those things, "tell api yes" included: a microphone can't tell your voice from someone else's. "No" declines any card.
 - **She can look at and do most things on your Mac.** The `work` tool runs Claude Code on your subscription with a shell,
   your files and your Claude connectors (email, Drive, databases), under the project's own `.claude/settings.json` rules and
   the auto-mode check. Risky commands are blocked there (`NEEDS_OK` in `ai.ts`) and become a card; approve it and a
@@ -257,7 +258,7 @@ shows what it needs, and `fleet role NAME answer N TEXT`, `tell TEXT` and `run` 
 - **⌃⌥Space** anywhere on the Mac: hold it to talk to Opti, tap it for a hands-free conversation. Or say **“Hey Opti”**:
   the Mac listens for the phrase itself and sends nothing until it hears it; mute it from the menu bar or by saying
   “Opti, stop listening”, or turn it off in Settings. After she answers she listens on for a few seconds, and answers
-  only if what she hears is for her. A panel under the
+  only if what she hears is for her; the same goes for words that cut in while she is talking. A panel under the
   menu bar shows the turn, and the menu-bar icon shows how many agents need you (`fleet mac app install`, needs
   macOS 26). Settings → **Opti on Mac** tunes how long Opti waits when you pause mid-thought.
 - Fleet's alerts (an agent needs you, a role's brief, a scheduled routine) also arrive as Mac notifications; click

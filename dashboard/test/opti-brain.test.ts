@@ -57,8 +57,8 @@ describe('tools', () => {
   it('do reports whether it ran or is waiting', async () => {
     const ran = tool('do', { ...noop, act: async () => ({ ran: true, result: 'added “x”' }) })
     expect(JSON.parse(await ran.run({ type: 'idea', text: 'x' }))).toEqual({ ran: true, result: 'added “x”' })
-    const held = tool('do', { ...noop, act: async () => ({ ran: false, proposal_id: 7, waiting: 'your OK' }) })
-    expect(JSON.parse(await held.run({ type: 'reply', agent: 'checkout', text: 'go' }))).toEqual({ ran: false, proposal_id: 7, waiting: 'your OK' })
+    const held = tool('do', { ...noop, act: async () => ({ ran: false, proposal_id: 7, card: 'Send', waiting: 'your OK' }) })
+    expect(JSON.parse(await held.run({ type: 'reply', agent: 'checkout', text: 'go' }))).toEqual({ ran: false, proposal_id: 7, card: 'Send', waiting: 'your OK' })
   })
   it('work passes the job on, shows the label, and turns a failure into words', async () => {
     const events: Event[] = []
@@ -203,6 +203,14 @@ describe('brain', () => {
     expect(a.events.map(e => e.type === 'text' ? e.text : e.type)).toEqual(['Sunday is ', '71.'])
     expect(L.history(a.t.id)).toEqual([{ role: 'user', content: 'and Sunday' }, { role: 'assistant', content: [{ type: 'text', text: 'Sunday is 71.' }] }])
     expect(saw('in')).toContain("or you can't tell, write <not-for-opti> and nothing more")
+  })
+  it('stops at the verdict when that is all that was wanted', async () => {
+    fakeClaude([start, delta('<for-opti> Done, it is stopped.')], 'exec sleep 20')
+    const t0 = Date.now(), a = say('yes', undefined, undefined, true, true)
+    a.addressed.mockReturnValue(false)
+    await a.done
+    expect(Date.now() - t0).toBeLessThan(3000)
+    expect([a.events, a.addressed.mock.calls.length, L.history(a.t.id)]).toEqual([[], 1, []])
   })
   it('a follow-up without the mark, unsure included, sends and keeps nothing', async () => {
     for (const words of ['<not-for-opti>', 'Hard to say who that was for.', 'That was <for-opti>', '']) {

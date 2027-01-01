@@ -30,7 +30,7 @@ const BACKGROUND = /·\s*\d+\s+(shells?|background tasks?|monitors?)\b/i
 export const backgroundCount = (screen: string) =>
   [...tail(screen, 4).matchAll(new RegExp(BACKGROUND, 'gi'))].reduce((n, m) => n + Number(m[0].match(/\d+/)![0]), 0)
 
-const tail = (screen: string, n = 15) => screen.split('\n').filter(l => l.trim()).slice(-n).join('\n')
+export const tail = (screen: string, n = 15) => screen.split('\n').filter(l => l.trim()).slice(-n).join('\n')
 
 /** The tool's own busy marker is on screen (a spinner, "esc to interrupt"): real work, not just a redraw. */
 export const busy = (tool: string, screen: string) => (WORKING[tool] ?? []).some(r => r.test(tail(screen)))
