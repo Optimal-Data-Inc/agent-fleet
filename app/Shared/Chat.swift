@@ -131,6 +131,9 @@ struct StatusLine: View {
 
 struct Bubble: View {
     let m: Message
+    // a very long message of yours (a paste) is laid out and parsed on every redraw of the chat, which blanked the list and made it slow to open
+    static let fold = 4000
+    @State private var whole = false
     // a photo sent from the reply box, as it appears in the agent's log
     static let photo = #/\[Photo: [^\]]*\/\.fleet\/uploads\/([\w-]+\.jpg)\]/#
     var body: some View {
@@ -139,7 +142,8 @@ struct Bubble: View {
         // the agent keeps the opening "[from my phone …]" tag; you don't need to see it (untag() in the web version)
         let text = mine ? m.text.replacing(Self.photo, with: "").replacing(#/^\[from my [^\]\n]*\] ?/#, with: "").trimmingCharacters(in: .whitespacesAndNewlines) : m.text
         VStack(alignment: .leading, spacing: 6) {
-            if !text.isEmpty { MarkdownText(text) }
+            if !text.isEmpty { MarkdownText(whole || !mine || text.count <= Self.fold ? text : String(text.prefix(Self.fold)) + "…") }
+            if mine, !whole, text.count > Self.fold { Button("Show all \(text.count.formatted()) characters") { whole = true }.font(.caption).buttonStyle(.plain).underline() }
             ForEach(photos, id: \.self) { RemoteImage(path: "/api/uploads/\($0)").frame(maxWidth: 220, maxHeight: 220).clipShape(RoundedRectangle(cornerRadius: 10)) }
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
