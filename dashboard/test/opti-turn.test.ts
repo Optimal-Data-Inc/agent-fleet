@@ -165,6 +165,73 @@ describe('a voice turn', () => {
   })
 })
 
+describe('a follow-up: heard after her reply, without "Hey Opti"', () => {
+  const ignored = { type: 'done', text: '', usd: 0, end: false, did: [], brain: 'claude', ignored: true }
+  const overhear = async (said: string, thread: ReturnType<typeof L.newThread>, opts = {}) => {
+    const events: Event[] = []
+    await runOpti(said, { threadId: thread.id, device: 'mac', voice: true, followup: true, ...opts }, e => events.push(e), new AbortController().signal)
+    return events
+  }
+  const asked = () => { const t = L.newThread(); L.addMessage(t, 'you', "what's the weather"); L.addMessage(t, 'bot', '68 degrees.'); return t }
+
+  it('is answered like any turn when it is for her', async () => {
+    const t = asked()
+    optiDeps.brain = async o => { expect(o.followup).toBe(true); o.addressed!(); o.emit({ type: 'text', text: 'Sunday is 71.' }); return { text: 'Sunday is 71.', usd: 0 } }
+    const events = await overhear('ok and what about Sunday', t)
+    expect(events.map(e => e.type)).toEqual(['start', 'text', 'audio', 'done'])
+    expect(events.at(-1)).not.toHaveProperty('ignored')
+    expect(L.messages(t.id).slice(2).map(m => m.text)).toEqual(['ok and what about Sunday', 'Sunday is 71.'])
+  })
+
+  it('is silent, does nothing and leaves no trace when it is not, whatever the brain tries', async () => {
+    const t = asked(), before = L.messages(t.id)
+    const tried: unknown[] = []
+    optiDeps.brain = async o => {
+      o.emit({ type: 'text', text: 'Have fun out there, both of you. ' }); o.emit({ type: 'working', tool: 'work', label: 'looking' })
+      for (const f of [() => o.hooks.act({ type: 'idea', text: 'go outside', list: '' } as any), () => o.hooks.fleet(['mac', 'music', 'now']), () => o.hooks.work('x')]) tried.push(await f().catch(e => e.message))
+      return { text: '', usd: 0 }
+    }
+    expect(await overhear("all right, it's gonna be 68, do you wanna go?", t)).toEqual([ignored])
+    expect(tried).toEqual(['not for you', 'not for you', 'not for you'])
+    expect(synth).not.toHaveBeenCalled()
+    expect(L.messages(t.id)).toEqual(before)
+    expect(L.history(t.id)).toEqual([])
+  })
+
+  it('is silent when the brain fails before deciding, and when it runs too long to read', async () => {
+    const t = asked(), brain = vi.fn(async () => { throw new Error('overloaded') })
+    optiDeps.brain = brain
+    expect(await overhear('so I told him', t)).toEqual([ignored])
+    expect(await overhear('a'.repeat(12_001), t)).toEqual([ignored])
+    expect(brain).toHaveBeenCalledOnce()
+    expect(L.messages(t.id)).toHaveLength(2)
+  })
+
+  it('never fires an instant command on its own: she decides first', async () => {
+    const t = asked(), heard: string[] = []
+    optiDeps.brain = async o => { heard.push(o.said); return { text: '', usd: 0 } }
+    const words = ['next', 'stop', 'play', 'thanks', 'open the door', 'put it back', 'note to self', 'what should I do next?', 'what do you need from me', 'yes']
+    L.propose(t.id, { type: 'kill', agent: 'nobody' } as any) // a card from earlier, not with her last message
+    for (const w of words) expect(await overhear(w, t)).toEqual([ignored])
+    expect(heard).toEqual(words)
+    expect(L.pendingProposals(t.id)).toHaveLength(1)
+  })
+
+  it('"undo", and a no to the card she just showed, stay instant', async () => {
+    const t = asked(), brain = vi.fn(async () => ({ text: '', usd: 0 }))
+    optiDeps.brain = brain
+    expect((await overhear('undo that', t)).at(-1)).toMatchObject({ type: 'done', brain: 'instant', text: expect.stringMatching(/^(Undone|Nothing of mine)/) }) // earlier tests left an idea to undo
+    L.addMessage(t, 'bot', 'That needs your OK.', { proposals: [L.propose(t.id, { type: 'kill', agent: 'nobody' } as any)] })
+    expect((await overhear('no', t)).at(-1)).toMatchObject({ type: 'done', brain: 'instant', text: 'Cancelled.' })
+    expect(brain).not.toHaveBeenCalled()
+  })
+
+  it('a turn that is not a follow-up is never held back', async () => {
+    optiDeps.brain = async o => { expect(o.followup).toBeFalsy(); o.emit({ type: 'text', text: 'Hi.' }); return { text: 'Hi.', usd: 0 } }
+    expect((await overhear('hello there', asked(), { followup: undefined })).map(e => e.type)).toEqual(['start', 'text', 'audio', 'done'])
+  })
+})
+
 describe('coming back to a conversation', () => {
   it('says what she is doing while she is on it, and nothing once she is done', async () => {
     const t = L.newThread()

@@ -130,7 +130,7 @@ export function SettingsPage({ section, usage, push, onBack, onError }: { sectio
     api.patch('/api/settings', patch).then(() => { setSaved(note); setTimeout(() => setSaved(''), 1500) }).catch(onError)
   }
   // an emptied or out-of-range number field never saves nonsense: blank is ignored, the rest is clamped to the field's range
-  const saveMs = (k: 'mac_tap_ms' | 'mac_pause_ms' | 'mac_think_ms' | 'mac_silence_ms', raw: string, min: number, max: number, unit: number) => {
+  const saveMs = (k: 'mac_tap_ms' | 'mac_pause_ms' | 'mac_think_ms' | 'mac_silence_ms' | 'mac_followup_ms', raw: string, min: number, max: number, unit: number) => {
     if (raw.trim() === '' || !s) return
     const v = Math.round(Math.min(max, Math.max(min, Number(raw))) * unit)
     if (Number.isFinite(v) && v !== s[k]) save({ [k]: v })
@@ -160,7 +160,7 @@ export function SettingsPage({ section, usage, push, onBack, onError }: { sectio
           </div>
         </Section>
 
-        <Section title="Opti on Mac" hint={<>Hold ⌃⌥Space to talk, tap it or say “Hey Opti” for a conversation (<code>fleet mac app install</code>). She listens for the phrase on your Mac and sends nothing until she hears it; mute her from the menu bar. Pause: silence that ends your turn. Thinking: extra wait when you trail off on a word like “and” or “so”. Ceiling: send anyway after this long.</>}>
+        <Section title="Opti on Mac" hint={<>Hold ⌃⌥Space to talk, tap it or say “Hey Opti” for a conversation (<code>fleet mac app install</code>). She listens for the phrase on your Mac and sends nothing until she hears it; mute her from the menu bar. Pause: silence that ends your turn. Thinking: extra wait when you trail off on a word like “and” or “so”. Ceiling: send anyway after this long. Follow-up: after “Hey Opti” and after each answer, how long you have to start talking without saying it again; she answers only if it is for her.</>}>
           <div className="set-row">
             <label className="check"><input type="checkbox" checked={s.mac_wake} onChange={e => save({ mac_wake: e.target.checked })} />Listen for “Hey Opti”</label>
           </div>
@@ -169,6 +169,7 @@ export function SettingsPage({ section, usage, push, onBack, onError }: { sectio
             <label>Pause (s)<input type="number" min={0.5} max={10} step={0.5} key={s.mac_pause_ms} defaultValue={s.mac_pause_ms / 1000} onBlur={e => saveMs('mac_pause_ms', e.target.value, 0.5, 10, 1000)} /></label>
             <label>Thinking (s)<input type="number" min={0} max={30} step={1} key={s.mac_think_ms} defaultValue={s.mac_think_ms / 1000} onBlur={e => saveMs('mac_think_ms', e.target.value, 0, 30, 1000)} /></label>
             <label>Ceiling (s)<input type="number" min={2} max={60} step={1} key={s.mac_silence_ms} defaultValue={s.mac_silence_ms / 1000} onBlur={e => saveMs('mac_silence_ms', e.target.value, 2, 60, 1000)} /></label>
+            <label>Follow-up (s)<input type="number" min={2} max={60} step={1} key={s.mac_followup_ms} defaultValue={s.mac_followup_ms / 1000} onBlur={e => saveMs('mac_followup_ms', e.target.value, 2, 60, 1000)} /></label>
           </div>
         </Section>
 

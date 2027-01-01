@@ -8,9 +8,9 @@ const { MAC_DEFAULTS, macSettings, saveConfig } = await import('../server/store.
 
 describe('macSettings', () => {
   it('starts at the defaults and follows config', () => {
-    expect(macSettings()).toEqual({ mac_tap_ms: 300, mac_pause_ms: 2000, mac_think_ms: 8000, mac_silence_ms: 10000, mac_wake: true })
+    expect(macSettings()).toEqual({ mac_tap_ms: 300, mac_pause_ms: 2000, mac_think_ms: 8000, mac_silence_ms: 10000, mac_followup_ms: 8000, mac_wake: true })
     expect(macSettings()).toMatchObject(MAC_DEFAULTS)
-    saveConfig({ mac_pause_ms: 2500, mac_think_ms: 0, mac_wake: false })
-    expect(macSettings()).toEqual({ mac_tap_ms: 300, mac_pause_ms: 2500, mac_think_ms: 0, mac_silence_ms: 10000, mac_wake: false })
+    saveConfig({ mac_pause_ms: 2500, mac_think_ms: 0, mac_followup_ms: 5000, mac_wake: false })
+    expect(macSettings()).toEqual({ mac_tap_ms: 300, mac_pause_ms: 2500, mac_think_ms: 0, mac_silence_ms: 10000, mac_followup_ms: 5000, mac_wake: false })
   })
 })

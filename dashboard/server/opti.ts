@@ -45,7 +45,7 @@ export type Event =
   | { type: 'audio'; url: string; text: string; seq: number } // url '' means: speak `text` on the device
   | { type: 'card'; card: Card }
   | { type: 'ask'; proposal: Proposal }
-  | { type: 'done'; text: string; usd: number; end: boolean; did: string[]; undo?: number; brain: 'claude' | 'offline' | 'instant' }
+  | { type: 'done'; text: string; usd: number; end: boolean; did: string[]; undo?: number; brain: 'claude' | 'offline' | 'instant'; ignored?: boolean } // ignored: a follow-up that wasn't for her, so nothing came before it
   | { type: 'error'; message: string }
 export type Emit = (e: Event) => void
 
@@ -152,3 +152,11 @@ export const VOICE_SYSTEM = SYSTEM.replace(', never narrate what you are about t
   `. Before a tool that may take more than a few seconds (work, project, a web search), say one short line first, such as "Looking that up, give me a minute"; otherwise don't narrate.`) + `
 
 When your previous reply was cut off (it ends in "(cut off)"), ${OWNER} talked over you: the new message continues what they were saying, so answer both together as one request, unless they plainly changed the subject or told you to stop.`
+
+// A follow-up: words the open mic caught after her reply, with no "Hey Opti". She answers only behind this mark; anything else is silence.
+export const FOR_HER = '<for-opti>'
+export const FOLLOW_UP = `Your last reply finished a few seconds ago and the microphone is still on. Those words may be for you, or for someone else in the room, a phone call, or nobody. Decide which before anything else, and before using any tool.
+
+If they are for you (a question or request to you, more about what they asked you, an answer to something you asked), write ${FOR_HER} first and then your reply as usual.
+
+If they are for someone else, or you can't tell, write <not-for-opti> and nothing more. Passing on what you just said, making plans with a person, and a reaction or a thank-you that needs no answer are not for you. Butting into a conversation is the worse mistake: when you miss a follow-up, ${OWNER} just says "Hey Opti" again.`

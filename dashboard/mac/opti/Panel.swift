@@ -14,6 +14,7 @@ final class Panel: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private var fadeWanted = false
     private var pageReady = false
     private var pendingSay: String?
+    private var pendingFollowup = false
     private let url: URL
     private var loadFailed = false
     private var retry: Timer?
@@ -134,7 +135,12 @@ final class Panel: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     // shell → page
     func partial(_ text: String) { call("partial", text) }
-    func say(_ text: String) { if pageReady { call("say", text) } else { pendingSay = [pendingSay, text].compactMap { $0 }.joined(separator: " ") } } // nothing you said is dropped while the page loads
+    /// `followup`: heard after her reply without "Hey Opti", so perhaps not for her.
+    func say(_ text: String, followup: Bool = false) {
+        if pageReady { return call("say", text, followup ? "followup" : nil) }
+        pendingFollowup = followup && (pendingSay == nil || pendingFollowup)
+        pendingSay = [pendingSay, text].compactMap { $0 }.joined(separator: " ") // nothing you said is dropped while the page loads
+    }
     func stop() { call("stop", nil) }
     func interrupt() { call("interrupt", nil) } // you talked over her: the next words continue
     func hold() { call("hold", nil) }
@@ -156,7 +162,7 @@ final class Panel: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         if type == "ready" {
             pageReady = true
             cardPending = false // a fresh page: its own cards message follows
-            if let t = pendingSay { pendingSay = nil; call("say", t) }
+            if let t = pendingSay { pendingSay = nil; say(t, followup: pendingFollowup) }
             return
         }
         if type == "size", let h = d["height"] as? Double { return resize(h, wide: d["wide"] as? Bool ?? false) }

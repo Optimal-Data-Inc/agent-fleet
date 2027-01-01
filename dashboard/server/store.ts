@@ -31,7 +31,7 @@ export type Config = {
   opti_started?: string[] // ignored since helpers got a table of their own (helpers.ts); left so old config files still parse
   opti_project?: number // the project Opti's helpers are listed under (projects.ts), made when she starts her first
   routines_seeded?: boolean // Opti's "morning brief" seeded once
-  mac_tap_ms?: number; mac_pause_ms?: number; mac_think_ms?: number; mac_silence_ms?: number; mac_wake?: boolean // Opti.app: tap-vs-hold threshold, hands-free pause, extra wait after a trailing connector, send-anyway ceiling, whether "Hey Opti" wakes her
+  mac_tap_ms?: number; mac_pause_ms?: number; mac_think_ms?: number; mac_silence_ms?: number; mac_followup_ms?: number; mac_wake?: boolean // Opti.app: tap-vs-hold threshold, hands-free pause, extra wait after a trailing connector, send-anyway ceiling, how long she listens on after a reply, whether "Hey Opti" wakes her
 }
 
 // Same format and creation rule as config() in the fleet CLI: whoever runs first writes it, readable only by you.
@@ -60,7 +60,7 @@ export function saveConfig(patch: Partial<Config>) {
 }
 
 // Opti.app reads these every few seconds and when a conversation starts; Settings → "Opti on Mac" edits them.
-export const MAC_DEFAULTS = { mac_tap_ms: 300, mac_pause_ms: 2000, mac_think_ms: 8000, mac_silence_ms: 10000 }
+export const MAC_DEFAULTS = { mac_tap_ms: 300, mac_pause_ms: 2000, mac_think_ms: 8000, mac_silence_ms: 10000, mac_followup_ms: 8000 }
 export const macSettings = () => {
   const out = { ...MAC_DEFAULTS, mac_wake: config.mac_wake ?? true }
   for (const k of Object.keys(MAC_DEFAULTS) as (keyof typeof MAC_DEFAULTS)[]) if (typeof config[k] === 'number') out[k] = config[k]

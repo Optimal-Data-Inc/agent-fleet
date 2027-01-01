@@ -256,7 +256,8 @@ shows what it needs, and `fleet role NAME answer N TEXT`, `tell TEXT` and `run` 
 - **Your screen:** "what's on my screen?" (Opti takes a screenshot and reads it).
 - **⌃⌥Space** anywhere on the Mac: hold it to talk to Opti, tap it for a hands-free conversation. Or say **“Hey Opti”**:
   the Mac listens for the phrase itself and sends nothing until it hears it; mute it from the menu bar or by saying
-  “Opti, stop listening”, or turn it off in Settings. A panel under the
+  “Opti, stop listening”, or turn it off in Settings. After she answers she listens on for a few seconds, and answers
+  only if what she hears is for her. A panel under the
   menu bar shows the turn, and the menu-bar icon shows how many agents need you (`fleet mac app install`, needs
   macOS 26). Settings → **Opti on Mac** tunes how long Opti waits when you pause mid-thought.
 - Fleet's alerts (an agent needs you, a role's brief, a scheduled routine) also arrive as Mac notifications; click

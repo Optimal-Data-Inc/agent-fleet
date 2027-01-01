@@ -1,7 +1,7 @@
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { Emit, Event, Hooks } from '../server/opti.ts'
 
 process.env.FLEET_DIR = mkdtempSync(join(tmpdir(), 'fleet-opti-'))
@@ -119,9 +119,9 @@ const path = process.env.PATH
 const delta = (text: string) => ({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } })
 const start = { type: 'stream_event', event: { type: 'message_start' } }
 const result = { type: 'result', is_error: false, total_cost_usd: 0.02, usage: { input_tokens: 5, output_tokens: 7 } }
-const say = (said: string, t = L.newThread(), signal = new AbortController().signal, voice = false) => {
-  const events: Event[] = []
-  return { t, events, done: brain({ said, thread: t, context: 'Agents: none', memory: 'likes it quiet', hooks: noop, emit: e => events.push(e), signal, voice }) }
+const say = (said: string, t = L.newThread(), signal = new AbortController().signal, voice = false, followup = false) => {
+  const events: Event[] = [], addressed = vi.fn()
+  return { t, events, addressed, done: brain({ said, thread: t, context: 'Agents: none', memory: 'likes it quiet', hooks: noop, emit: e => events.push(e), signal, voice, followup, addressed }) }
 }
 
 describe('brain', () => {
@@ -194,6 +194,32 @@ describe('brain', () => {
     expect(saw('args')).toContain(O.SYSTEM)
     expect(saw('args')).not.toContain('answer both together as one request')
     expect(O.SYSTEM).toContain('never apologize, never narrate what you are about to do. Use "do"')
+  })
+  it('a follow-up for her: the mark says so, and is neither spoken nor kept', async () => {
+    const saw = fakeClaude([start, delta('<for'), delta('-opti>\n'), delta('\nSunday is '), delta('71.'), { type: 'assistant', message: { content: [{ type: 'text', text: '<for-opti>\n\nSunday is 71.' }] } }, result])
+    const a = say('and Sunday', undefined, undefined, true, true)
+    expect(await a.done).toEqual({ text: 'Sunday is 71.', usd: 0.02 })
+    expect(a.addressed).toHaveBeenCalledOnce()
+    expect(a.events.map(e => e.type === 'text' ? e.text : e.type)).toEqual(['Sunday is ', '71.'])
+    expect(L.history(a.t.id)).toEqual([{ role: 'user', content: 'and Sunday' }, { role: 'assistant', content: [{ type: 'text', text: 'Sunday is 71.' }] }])
+    expect(saw('in')).toContain("or you can't tell, write <not-for-opti> and nothing more")
+  })
+  it('a follow-up without the mark, unsure included, sends and keeps nothing', async () => {
+    for (const words of ['<not-for-opti>', 'Hard to say who that was for.', 'That was <for-opti>', '']) {
+      fakeClaude([start, delta(words), { type: 'assistant', message: { content: [{ type: 'text', text: words }] } }, result])
+      const a = say('wanna go?', undefined, undefined, true, true)
+      await a.done
+      expect(a.addressed).not.toHaveBeenCalled()
+      expect(a.events).toEqual([])
+      expect(L.history(a.t.id)).toEqual([])
+    }
+  })
+  it('a follow-up that reaches for a tool before deciding is stopped there', async () => {
+    fakeClaude([start, { type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'tool_use', name: 'mcp__opti__do' } } }], 'exec sleep 20')
+    const t0 = Date.now(), a = say('play', undefined, undefined, true, true)
+    await a.done
+    expect(Date.now() - t0).toBeLessThan(3000)
+    expect([a.events, a.addressed.mock.calls, L.history(a.t.id)]).toEqual([[], [], []])
   })
   it('a transcript stays bounded', () => {
     expect(transcript([{ role: 'user', content: [{ type: 'tool_result', content: 'x'.repeat(9000) }] }]).length).toBeLessThan(4100)

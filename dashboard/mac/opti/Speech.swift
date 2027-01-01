@@ -8,6 +8,7 @@ struct PauseSettings {
     var pauseMs = 2000    // hands-free: silence that ends your turn
     var thinkMs = 8000    // extra wait when you trailed off on a connector or filler
     var silenceMs = 10000 // ceiling: send what we have after this much silence
+    var followupMs = 8000 // after "Hey Opti" or her reply: time to start talking before she goes back to waiting for the phrase
 }
 
 let trailingWords: Set<String> = ["and", "or", "but", "so", "then", "because", "like", "um", "uh", "if", "when", "that", "which", "with", "to", "the", "a"]
@@ -19,6 +20,9 @@ func turnEnds(_ text: String, silenceMs: Int, _ s: PauseSettings) -> Bool {
     let wait = trailingWords.contains(last) ? s.pauseMs + s.thinkMs : s.pauseMs
     return silenceMs >= min(wait, s.silenceMs)
 }
+
+/// How long a conversation stays open with nobody talking. Once you have started, and in one you tapped for, it is two minutes: the turn rules above end your turn long before that.
+func openMs(woke: Bool, talking: Bool, _ s: PauseSettings) -> Int { woke && !talking ? s.followupMs : 120_000 }
 
 /// "… go ahead" at the end means send now. Returns the text without it, or nil.
 func sendNow(_ text: String) -> String? {

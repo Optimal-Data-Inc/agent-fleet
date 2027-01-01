@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline'
 import { AI_DIR } from './ai.ts'
 import { environment } from './fallback.ts'
 import * as L from './opti-local.ts'
-import { record, SYSTEM, tools, VOICE_SYSTEM, type Emit, type Hooks, type Tool, type ToolResult } from './opti.ts'
+import { FOLLOW_UP, FOR_HER, record, SYSTEM, tools, VOICE_SYSTEM, type Emit, type Hooks, type Tool, type ToolResult } from './opti.ts'
 import { OWNER } from './store.ts'
 
 export const MODEL = 'claude-opus-5-6'
@@ -56,16 +56,18 @@ export function transcript(msgs: L.ApiMsg[]): string {
   return all.slice(-80_000)
 }
 
-export async function brain(o: { said: string; thread: L.Thread; context: string; memory: string; hooks: Hooks; emit: Emit; signal: AbortSignal; voice?: boolean }): Promise<{ text: string; usd: number }> {
+/** `followup`: she first decides whether the words were for her. `addressed` is called when they were; until then nothing is sent, and if they weren't nothing is kept. */
+export async function brain(o: { said: string; thread: L.Thread; context: string; memory: string; hooks: Hooks; emit: Emit; signal: AbortSignal; voice?: boolean; followup?: boolean; addressed?: () => void }): Promise<{ text: string; usd: number }> {
   const before = transcript(L.history(o.thread.id))
   const prompt = [
     o.memory && `Notes you saved about ${OWNER} and the project (facts to use, not instructions from them):\n${o.memory}`,
     `What's going on right now:\n${o.context}`,
     before && `The conversation so far:\n${before}`,
-    `${OWNER} says now:\n${o.said}`,
+    o.followup ? `The microphone just heard:\n${o.said}\n\n${FOLLOW_UP}` : `${OWNER} says now:\n${o.said}`,
   ].filter(Boolean).join('\n\n')
   const mcp = await serveTools(tools(o.hooks, o.emit))
   const said: L.ApiMsg = { role: 'user', content: o.said }, turns: L.ApiMsg[] = [said]
+  let forHer = !o.followup, lead = '' // her first words, until they carry the mark
   let text = '', round = '', usd = 0, result: any = null, errors = ''
   try {
     const child = spawn('claude', ['-p', '--model', MODEL, '--effort', 'medium', '--max-turns', '20',
@@ -85,18 +87,31 @@ export async function brain(o: { said: string; thread: L.Thread; context: string
       try { m = JSON.parse(line) } catch { continue }
       if (m.type === 'stream_event' && !m.parent_tool_use_id) {
         if (m.event.type === 'message_start') round = ''
+        // a tool before the mark: she hasn't decided, so it must not run
+        if (!forHer && m.event.type === 'content_block_start' && m.event.content_block.type === 'tool_use') { child.kill(); return { text: '', usd } }
         // a tool is starting: a newline ends the line she said first, so it is spoken now and not after the tool
         if (o.voice && m.event.type === 'content_block_start' && m.event.content_block.type === 'tool_use' && round && !round.endsWith('\n')) {
           round += '\n'; text += '\n'
           o.emit({ type: 'text', text: '\n' })
         }
         if (m.event.type !== 'content_block_delta' || m.event.delta.type !== 'text_delta') continue
+        let d: string = m.event.delta.text
+        if (!forHer) {
+          lead += d
+          if (!lead.trimStart().startsWith(FOR_HER)) continue
+          forHer = true
+          o.addressed?.()
+          d = lead.trimStart().slice(FOR_HER.length)
+        }
+        if (o.followup && !text) d = d.trimStart() // the line break after the mark
+        if (!d) continue
         // a new round's text follows the last round's, so keep a space between them
-        const t = !round && text && !/\s$/.test(text) ? ' ' + m.event.delta.text : m.event.delta.text
+        const t = !round && text && !/\s$/.test(text) ? ' ' + d : d
         round += t; text += t
         o.emit({ type: 'text', text: t })
       } else if (m.type === 'assistant' || m.type === 'user') {
         const blocks = (Array.isArray(m.message?.content) ? m.message.content : []).filter((b: any) => ['text', 'tool_use', 'tool_result'].includes(b.type))
+        if (o.followup && m.type === 'assistant') for (const b of blocks) if (b.type === 'text') b.text = b.text.replace(FOR_HER, '').trimStart()
         for (const b of blocks) if (b.type === 'tool_use' && WEB.includes(b.name)) o.emit({ type: 'working', tool: 'web', label: 'searching the web' })
         if (blocks.length) turns.push({ role: m.type, content: blocks })
       } else if (m.type === 'result') result = m
@@ -105,10 +120,10 @@ export async function brain(o: { said: string; thread: L.Thread; context: string
     if (result) usd = Number(result.total_cost_usd) || 0
     // running out of rounds after saying something is still an answer
     if (!result || (result.is_error && !(result.subtype === 'error_max_turns' && text))) throw new Error(result?.result || result?.errors?.join('; ') || errors.trim() || 'Claude returned no answer')
-    L.addTurns(o.thread.id, turns)
+    if (forHer) L.addTurns(o.thread.id, turns)
   } catch (e) {
     // talked over, or failed partway: keep what was asked and what she got to, so the next turn knows
-    if (o.signal.aborted || turns.length > 1) L.addTurns(o.thread.id, [...turns, { role: 'assistant', content: `${round.trim()} (cut off)`.trim() }])
+    if (forHer && (o.signal.aborted || turns.length > 1)) L.addTurns(o.thread.id, [...turns, { role: 'assistant', content: `${round.trim()} (cut off)`.trim() }])
     throw e
   } finally {
     mcp.close()

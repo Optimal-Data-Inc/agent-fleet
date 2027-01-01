@@ -219,7 +219,7 @@ struct SettingsView: View {
     struct Remote: Decodable {
         var cwd: String; var aiModel: String; let docsFolders: [String]; let docsSkip: [String]; let docsMissing: [String]
         let aiOrder: [String]?; let aiOut: [String: Out?]?
-        let macTapMs: Double?; let macPauseMs: Double?; let macThinkMs: Double?; let macSilenceMs: Double?; let macWake: Bool?
+        let macTapMs: Double?; let macPauseMs: Double?; let macThinkMs: Double?; let macSilenceMs: Double?; let macFollowupMs: Double?; let macWake: Bool?
     }
     static let providers = [("claude", "Claude"), ("codex", "Codex"), ("cursor", "Cursor")]
     static let abilities = [("calendar", "Calendar", "“What’s on tomorrow?”, and events you approve"), ("reminders", "Reminders", "“What reminders do I have?”, and ones you approve"),
@@ -299,7 +299,8 @@ struct SettingsView: View {
                         Stepper("Pause: \(pause / 1000, specifier: "%.1f") s", value: Binding(get: { pause }, set: { save(["mac_pause_ms": $0], "Pause") }), in: 500...10000, step: 500)
                         Stepper("Thinking: \(Int(think / 1000)) s", value: Binding(get: { think }, set: { save(["mac_think_ms": $0], "Thinking") }), in: 0...30000, step: 1000)
                         Stepper("Ceiling: \(Int(silence / 1000)) s", value: Binding(get: { silence }, set: { save(["mac_silence_ms": $0], "Ceiling") }), in: 2000...60000, step: 1000)
-                    } header: { Text("Opti on Mac") } footer: { Text("Hold ⌃⌥Space to talk, tap it or say “Hey Opti” for a conversation. Your Mac listens for the phrase and sends nothing until it hears it; mute it from the menu bar. Pause: silence that ends your turn. Thinking: extra wait when you trail off on a word like “and”. Ceiling: send anyway after this long.") }
+                        if let follow = s.macFollowupMs { Stepper("Follow-up: \(Int(follow / 1000)) s", value: Binding(get: { follow }, set: { save(["mac_followup_ms": $0], "Follow-up") }), in: 2000...60000, step: 1000) }
+                    } header: { Text("Opti on Mac") } footer: { Text("Hold ⌃⌥Space to talk, tap it or say “Hey Opti” for a conversation. Your Mac listens for the phrase and sends nothing until it hears it; mute it from the menu bar. Pause: silence that ends your turn. Thinking: extra wait when you trail off on a word like “and”. Ceiling: send anyway after this long. Follow-up: after “Hey Opti” and after each answer, how long you have to start talking without saying it again; she answers only if it is for her.") }
                 }
             }
             Section {

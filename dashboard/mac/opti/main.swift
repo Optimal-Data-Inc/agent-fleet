@@ -10,7 +10,9 @@ let config = try? JSONDecoder().decode(Config.self, from: Data(contentsOf: fleet
 
 final class Shell: NSObject, NSApplicationDelegate {
     enum State { case idle, holding, sending, listening, speaking } // listening/speaking: a hands-free conversation
-    var state = State.idle { didSet { tendWake() } }
+    var state = State.idle { didSet { if state == .idle { woke = false; followup = false }; tendWake() } }
+    var woke = false     // "Hey Opti" started this conversation: it closes soon after her reply
+    var followup = false // your next words come after her reply without the phrase, so they may be for someone else
     var pressedAt = Date()
     var endAfterIdle = false
     let hotkey = Hotkey()
@@ -91,6 +93,7 @@ final class Shell: NSObject, NSApplicationDelegate {
         loadSettings()
         panel.stop(); panel.show(); panel.listen()
         speech.adopt { [weak self] in self?.wake.stop() }
+        woke = true
         state = .listening
         armQuiet()
         speech.feed(rest)
@@ -136,7 +139,7 @@ final class Shell: NSObject, NSApplicationDelegate {
             }
         case .listening, .speaking:
             if heldMs <= settings.tapMs { endConversation() }
-            else { if state == .speaking { speech.interrupt() }; speech.forceTurnEnd() }
+            else { if state == .speaking { speech.interrupt() }; followup = false; speech.forceTurnEnd() }
         case .idle, .sending: break
         }
     }
@@ -166,15 +169,22 @@ final class Shell: NSObject, NSApplicationDelegate {
     }
     func heard(_ text: String) {
         panel.partial(text)
-        if state == .listening { armQuiet() }
+        if state == .listening { armQuiet(talking: true) }
     }
     func turnEnded(_ said: String) { // hands-free: the pause rule or "go ahead"
         guard state == .listening else { return }
         if stopsListening(said) { return mute(said) }
+        var said = said
+        if followup, let rest = wakeMatch(said) { // "Hey Opti" again: for her, whatever came before it
+            followup = false
+            if rest.isEmpty { return armQuiet() }
+            said = rest
+        }
         state = .speaking
         quietTimer?.invalidate()
         speech.sent()
-        panel.say(said)
+        panel.say(said, followup: followup)
+        followup = false
     }
     func interrupted() { // you talked over her, or held the key while she answered
         panel.interrupt()
@@ -192,7 +202,7 @@ final class Shell: NSObject, NSApplicationDelegate {
         case "idle", "error":
             speech.finished()
             if endAfterIdle { endAfterIdle = false; return endConversation() }
-            if state == .speaking { state = .listening; armQuiet() }
+            if state == .speaking { state = .listening; followup = woke; armQuiet() }
             else if state == .sending { state = .idle; panel.end(); panel.fadeLater() } // a hold turn paused the music: end() brings it back
             else if state == .idle { panel.fadeLater() }
         case "cards": // the page counts its own pending cards
@@ -200,7 +210,9 @@ final class Shell: NSObject, NSApplicationDelegate {
             panel.cardPending = (d["pending"] as? Int ?? 0) > 0
             if was, !panel.cardPending, state == .idle { panel.fadeLater() }
         case "open": if let hash = d["hash"] as? String, hash.hasPrefix("#/agent/") { openFleet(hash) } // a helper in the strip
-        case "done": if d["end"] as? Bool == true, state == .speaking || state == .listening { endAfterIdle = true } // "that's all": after the goodbye plays
+        case "done":
+            if d["ignored"] as? Bool == true, state == .speaking { return endConversation() } // you were talking to someone else
+            if d["end"] as? Bool == true, state == .speaking || state == .listening { endAfterIdle = true } // "that's all": after the goodbye plays
         default: break
         }
     }
@@ -214,9 +226,9 @@ final class Shell: NSObject, NSApplicationDelegate {
         state = .idle
         panel.fadeLater()
     }
-    func armQuiet() { // two quiet minutes end a hands-free conversation
+    func armQuiet(talking: Bool = false) { // ends a hands-free conversation nobody is talking in
         quietTimer?.invalidate()
-        quietTimer = Timer.scheduledTimer(withTimeInterval: 120, repeats: false) { [weak self] _ in self?.endConversation() }
+        quietTimer = Timer.scheduledTimer(withTimeInterval: Double(openMs(woke: woke, talking: talking, settings)) / 1000, repeats: false) { [weak self] _ in self?.endConversation() }
     }
 
     // ---------- fleet ----------
@@ -229,7 +241,7 @@ final class Shell: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.settings = PauseSettings(tapMs: j["mac_tap_ms"] as? Int ?? 300, pauseMs: j["mac_pause_ms"] as? Int ?? 2000,
-                                              thinkMs: j["mac_think_ms"] as? Int ?? 8000, silenceMs: j["mac_silence_ms"] as? Int ?? 10000)
+                                              thinkMs: j["mac_think_ms"] as? Int ?? 8000, silenceMs: j["mac_silence_ms"] as? Int ?? 10000, followupMs: j["mac_followup_ms"] as? Int ?? 8000)
                 self.speech.settings = self.settings
                 self.wakeOn = j["mac_wake"] as? Bool ?? true
                 self.tendWake()

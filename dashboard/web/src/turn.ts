@@ -12,7 +12,7 @@ export type Card = {
   chart?: 'line' | 'bar'; labels?: string[]; series?: { name: string; values: number[] }[]; unit?: string // chart
 }
 export type Proposal = { id: number; summary: string; state: 'pending' | 'approved' | 'declined'; result?: string | null }
-export type DoneEvent = { type: 'done'; text: string; usd: number; end: boolean; did: string[]; undo?: number; brain: 'claude' | 'offline' | 'instant' }
+export type DoneEvent = { type: 'done'; text: string; usd: number; end: boolean; did: string[]; undo?: number; brain: 'claude' | 'offline' | 'instant'; ignored?: boolean }
 export type Event =
   | { type: 'start'; thread_id: number; message_id: number }
   | { type: 'text'; text: string }
@@ -40,7 +40,7 @@ export async function* events(res: Response): AsyncGenerator<Event> {
   }
 }
 
-export type TurnOpts = { threadId?: number | null; device: 'phone' | 'web' | 'mac'; voice?: boolean; interrupts?: boolean; speak?: boolean }
+export type TurnOpts = { threadId?: number | null; device: 'phone' | 'web' | 'mac'; voice?: boolean; interrupts?: boolean; followup?: boolean; speak?: boolean }
 export type TurnHandlers = {
   start?: (threadId: number) => void
   text?: (delta: string) => void
@@ -59,7 +59,7 @@ export async function runTurn(text: string, opts: TurnOpts, on: TurnHandlers, si
   const net = new AbortController()
   const res = await doFetch('/api/opti/turn', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: net.signal,
-    body: JSON.stringify({ text, thread_id: opts.threadId ?? undefined, device: opts.device, voice: opts.voice || undefined, interrupts: opts.interrupts || undefined, speak: opts.speak === false ? false : undefined }),
+    body: JSON.stringify({ text, thread_id: opts.threadId ?? undefined, device: opts.device, voice: opts.voice || undefined, interrupts: opts.interrupts || undefined, followup: opts.followup || undefined, speak: opts.speak === false ? false : undefined }),
   })
   if (signal.aborted) return net.abort()
   signal.addEventListener('abort', () => net.abort())

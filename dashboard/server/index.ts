@@ -354,8 +354,8 @@ async function settle(p: L.Proposal, approve: boolean, turn = Date.now()) {
   }
 }
 
-// voice: the turn came from a voice conversation (only those pause music); interrupts: their words cut in on her last reply; speak false: nothing will play it (Siri, `fleet ask`, muted)
-type OptiOpts = { threadId?: number; device?: string; voice?: boolean; interrupts?: boolean; speak?: boolean }
+// voice: the turn came from a voice conversation (only those pause music); interrupts: their words cut in on her last reply; followup: heard after her reply without "Hey Opti", perhaps not for her; speak false: nothing will play it (Siri, `fleet ask`, muted)
+type OptiOpts = { threadId?: number; device?: string; voice?: boolean; interrupts?: boolean; followup?: boolean; speak?: boolean }
 
 const VOICE_MAX = 12_000 // characters in one spoken turn, about 15 minutes of talking
 
@@ -401,8 +401,11 @@ export async function runOpti(said: string, opts: OptiOpts, emit: O.Emit, signal
 /** Instant paths first, then Opti on Claude, then the offline brain. Everything the listener needs arrives as events. */
 async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit, signal: AbortSignal) {
   const first = L.messages(t.id).length === 0
-  const messageId = L.addMessage(t, 'you', said)
-  emit({ type: 'start', thread_id: t.id, message_id: messageId })
+  // a follow-up starts once it is known to be for her: until then nothing is saved, sent or done
+  let forHer = false
+  const begin = () => { forHer = true; emit({ type: 'start', thread_id: t.id, message_id: L.addMessage(t, 'you', said) }) }
+  const ignore = () => emit({ type: 'done', text: '', usd: 0, end: false, did: [], brain: 'claude', ignored: true })
+  if (!opts.followup) begin()
   const turn = Date.now() // ties this turn's idea changes together for Undo
   const did: string[] = []
   const proposals: O.Proposal[] = [] // cards this turn made, saved with the reply so they come back after a reload
@@ -410,7 +413,7 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
   const speaker = new Speaker(emit, signal, opts.speak === false ? { engine: 'device', voice: '', speed: 1 } : voiceNow(), optiDeps.synth)
   let partial = ''
   const heard = () => opts.voice ? partial.trimEnd() : partial // without the newline that marks a tool's start
-  const out: O.Emit = e => { if (e.type === 'text') { partial += e.text; speaker.push(e.text) } emit(e) }
+  const out: O.Emit = e => { if (!forHer) return; if (e.type === 'text') { partial += e.text; speaker.push(e.text) } emit(e) }
 
   const meta = (brain: 'claude' | 'offline' | 'instant', extra: { cut?: boolean } = {}) => {
     const undo = ideas.changedIn(turn) ? turn : undefined
@@ -425,13 +428,15 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
     if (extra.end) resumeMusic(t.id) // re-read inside: a first turn pauses music after its row was loaded
     emit({ type: 'done', text, usd: extra.usd ?? 0, end: extra.end ?? false, did, undo: m.undo, brain })
   }
-  const say = (text: string, extra: { end?: boolean } = {}) => { out({ type: 'text', text }); return finish(text, 'instant', extra) }
+  const say = (text: string, extra: { end?: boolean } = {}) => { if (!forHer) begin(); out({ type: 'text', text }); return finish(text, 'instant', extra) }
 
-  if (opts.voice && said.length > VOICE_MAX) return say('That was too long for me, say it in two parts.')
+  if (opts.voice && said.length > VOICE_MAX) return forHer ? say('That was too long for me, say it in two parts.') : ignore()
 
-  if (L.isGoodbye(said)) return say(['Later.', 'Go.', "I'm here if you need me."][Math.floor(Math.random() * 3)], { end: true })
+  // "next", "stop" or "open the door" in a follow-up may be for someone else, so she decides: only "undo" and a yes or no to the card she just showed stay instant
+  const command = opts.followup ? '' : said
+  if (L.isGoodbye(command)) return say(['Later.', 'Go.', "I'm here if you need me."][Math.floor(Math.random() * 3)], { end: true })
 
-  if (/^(undo( that| it)?|take (that|it) back|put (that|it) back)[.!]*$/i.test(said.trim())) {
+  if (/^(undo( that| it)?|take (that|it) back|put (that|it) back)[.!]*$/i.test(said.trim()) && (!opts.followup || /^undo/i.test(said.trim()))) {
     const n = ideas.undoTurn()
     return say(n ? `Undone${n === 1 ? '' : `, all ${n}`}.` : "Nothing of mine to undo.")
   }
@@ -439,7 +444,7 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
   // "yes" / "no" answers whatever is waiting for approval in this conversation
   // a helper's card can arrive while you are on something else, so a bare "yes" counts for it only if it came with her last message
   const shown = new Set((JSON.parse(L.messages(t.id).findLast(m => m.who === 'bot')?.meta || '{}').proposals ?? []).map((p: O.Proposal) => p.id))
-  const pending = L.pendingProposals(t.id).filter(p => { const a = JSON.parse(p.action) as JarvisAction; return a.type !== 'run' || !a.name || shown.has(p.id) })
+  const pending = L.pendingProposals(t.id).filter(p => { const a = JSON.parse(p.action) as JarvisAction; return (!opts.followup && (a.type !== 'run' || !a.name)) || shown.has(p.id) })
   const word = pending.length ? L.approvalWord(said) : null
   if (word) {
     for (const p of pending) did.push(await settle(p, word === 'yes', turn))
@@ -448,7 +453,7 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
   }
 
   // "what should I do next?" / "rank my notes": the ranker sets priorities on every open idea (claude -p, as before)
-  if (L.wantsRanking(said)) {
+  if (L.wantsRanking(command)) {
     for (const i of ideas.ideas().filter(i => !i.done)) ideas.logChange(turn, i.id, i)
     const r = await ideas.rankAll(jarvisContext())
     did.push(`ranked: ${r.counts[0]} high, ${r.counts[1]} medium, ${r.counts[2]} low`)
@@ -457,14 +462,14 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
   }
 
   // music, "what's playing", "what's on today", "open Spotify": straight to the Mac
-  const mac = L.instantMac(said)
+  const mac = L.instantMac(command)
   if (mac) {
     try { return say((await fleet(['mac', ...mac.argv])).trim().replace(/\n/g, '. ').replace(/\s*\[[^\]]+\]/g, '')) }
     catch (e) { return say((e as Error).message) }
   }
 
   // things you said directly ("tell checkout yes") happen right away
-  const quick = L.instant(said, list())
+  const quick = L.instant(command, list())
   if (quick) {
     for (const a of quick.actions) did.push(await doAction(a, turn).catch(e => `couldn't ${a.type}: ${(e as Error).message}`))
     if (quick.actions.length) await poll()
@@ -476,7 +481,7 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
   const ask = routine ? R.expand(routine) : said
 
   // a voice conversation that starts while music plays: pause it, and put it back when the conversation ends
-  if (first && opts.voice) fleet(['mac', 'music', 'now']).then(async now => { if (/^playing/i.test(now)) { await fleet(['mac', 'music', 'pause']); L.setMusicPaused(t.id, true) } }).catch(() => {})
+  if (first && opts.voice && !opts.followup) fleet(['mac', 'music', 'now']).then(async now => { if (/^playing/i.test(now)) { await fleet(['mac', 'music', 'pause']); L.setMusicPaused(t.id, true) } }).catch(() => {})
 
   const project = config.cwd && existsSync(config.cwd) ? config.cwd : homedir()
   const context = jarvisContext() + (DEVICE[opts.device ?? ''] ?? '') + (opts.voice && opts.interrupts ? CUT_IN : '')
@@ -517,17 +522,24 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
     docs: q => docs.lookup(...openDocs(), q),
   }
 
+  // no tool runs on words that aren't known to be for her
+  const gated = Object.fromEntries(Object.entries(hooks).map(([k, f]) => [k, async (...a: unknown[]) => { if (!forHer) throw new Error('not for you'); return (f as (...a: unknown[]) => unknown)(...a) }])) as O.Hooks
+
   if (aiOrder()[0] === 'claude' && !aiStatus().claude) {
     try {
-      const r = await optiDeps.brain({ said: ask, thread: t, context, memory: L.memory(), hooks, emit: out, signal, voice: opts.voice })
+      const r = await optiDeps.brain({ said: ask, thread: t, context, memory: L.memory(), hooks: opts.followup ? gated : hooks, emit: out, signal, voice: opts.voice, followup: opts.followup, addressed: begin })
+      if (!forHer) return ignore()
       return finish(heard(), 'claude', { usd: r.usd })
     } catch (e) {
-      if (signal.aborted) { saveCut(heard(), 'claude'); return }
+      if (signal.aborted) { if (forHer) saveCut(heard(), 'claude'); return }
       const why = (e as Error).message
       console.error('opti:', why)
       if (partial || acted) { await speaker.end(); emit({ type: 'error', message: why }); saveCut(`${partial} (${why})`.trim(), 'claude'); return }
     }
   }
+
+  // shortcut: with Claude out nobody judges a follow-up, so it gets silence; teach jarvisBrain the mark if that bites
+  if (!forHer) return ignore()
 
   // offline brain: whoever is next in Settings → AI order, when Claude is out or failed before saying or doing anything
   const history = L.messages(t.id).slice(-40).map(m => `${m.who}: ${m.text}`).join('\n\n')
@@ -983,7 +995,7 @@ const routes: [string, RegExp, Route][] = [
     if (typeof b.owner === 'string') patch.owner = str(b.owner, 60).trim() || undefined
     if (Array.isArray(b.ai_order) && b.ai_order.every((p: unknown) => PROVIDERS.includes(p as any)) && new Set(b.ai_order).size === b.ai_order.length) patch.ai_order = b.ai_order
     if (['sonnet', 'haiku', 'opus'].includes(b.ai_model)) patch.ai_model = b.ai_model
-    const macMin = { mac_tap_ms: 100, mac_pause_ms: 500, mac_silence_ms: 1000, mac_think_ms: 0 } // a 0 ms pause would end every turn at once
+    const macMin = { mac_tap_ms: 100, mac_pause_ms: 500, mac_silence_ms: 1000, mac_think_ms: 0, mac_followup_ms: 2000 } // a 0 ms pause would end every turn at once
     for (const k of Object.keys(MAC_DEFAULTS) as (keyof typeof MAC_DEFAULTS)[]) if (Number.isInteger(b[k]) && b[k] >= macMin[k] && b[k] <= 60_000) patch[k] = b[k]
     if (typeof b.mac_wake === 'boolean') patch.mac_wake = b.mac_wake
     const paths = (v: unknown) => Array.isArray(v) && v.length <= 50 ? v.filter(x => typeof x === 'string' && x.trim() && x.length <= 1000).map(x => x.trim().replace(/^~(?=\/|$)/, homedir())) : null
@@ -1595,7 +1607,7 @@ export const server = createServer(async (req, res) => {
       try {
         // her history must hold what the cut turn was asked. At most 3 seconds: the offline brain and the ranker can't be cut short
         if (before) await Promise.race([before.over, new Promise(ok => setTimeout(ok, 3000))])
-        await runOpti(said, { threadId: asked, device: str(b.device, 10), voice, interrupts: b.interrupts === true, speak: b.speak !== false }, emit, ac.signal)
+        await runOpti(said, { threadId: asked, device: str(b.device, 10), voice, interrupts: b.interrupts === true, followup: voice && b.followup === true, speak: b.speak !== false }, emit, ac.signal)
       } catch (e) {
         emit({ type: 'error', message: (e as Error).message })
       } finally {
