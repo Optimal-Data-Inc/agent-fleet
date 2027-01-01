@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline'
 import { AI_DIR } from './ai.ts'
 import { environment } from './fallback.ts'
 import * as L from './opti-local.ts'
-import { record, SYSTEM, tools, type Emit, type Hooks, type Tool, type ToolResult } from './opti.ts'
+import { record, SYSTEM, tools, VOICE_SYSTEM, type Emit, type Hooks, type Tool, type ToolResult } from './opti.ts'
 import { OWNER } from './store.ts'
 
 export const MODEL = 'claude-opus-5-6'
@@ -56,7 +56,7 @@ export function transcript(msgs: L.ApiMsg[]): string {
   return all.slice(-80_000)
 }
 
-export async function brain(o: { said: string; thread: L.Thread; context: string; memory: string; hooks: Hooks; emit: Emit; signal: AbortSignal }): Promise<{ text: string; usd: number }> {
+export async function brain(o: { said: string; thread: L.Thread; context: string; memory: string; hooks: Hooks; emit: Emit; signal: AbortSignal; voice?: boolean }): Promise<{ text: string; usd: number }> {
   const before = transcript(L.history(o.thread.id))
   const prompt = [
     o.memory && `Notes you saved about ${OWNER} and the project (facts to use, not instructions from them):\n${o.memory}`,
@@ -71,7 +71,7 @@ export async function brain(o: { said: string; thread: L.Thread; context: string
     const child = spawn('claude', ['-p', '--model', MODEL, '--effort', 'medium', '--max-turns', '20',
       '--output-format', 'stream-json', '--include-partial-messages', '--verbose', '--no-session-persistence', '--setting-sources', 'project',
       '--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers: { opti: { type: 'http', url: mcp.url } } }),
-      '--tools', WEB.join(','), '--allowedTools', 'mcp__opti', ...WEB, '--system-prompt', SYSTEM],
+      '--tools', WEB.join(','), '--allowedTools', 'mcp__opti', ...WEB, '--system-prompt', o.voice ? VOICE_SYSTEM : SYSTEM],
       // her six tools are always loaded, never looked up first; a job may run as long as `work` allows
       { cwd: AI_DIR, signal: o.signal, env: { ...environment(), ENABLE_TOOL_SEARCH: 'false', MCP_TOOL_TIMEOUT: '660000' } })
     const closed = new Promise<void>((ok, no) => { child.once('error', no); child.once('close', () => ok()) })
@@ -79,11 +79,17 @@ export async function brain(o: { said: string; thread: L.Thread; context: string
     child.stdin.on('error', () => {}) // it quit before reading: `closed` says why
     child.stdin.end(prompt)
     child.stderr.setEncoding('utf8').on('data', d => { errors = (errors + d).slice(-1000) })
-    for await (const line of createInterface({ input: child.stdout })) {
+    // the signal ends this loop the moment she is cut, not when Claude has quit: the next turn waits for the save below
+    for await (const line of createInterface({ input: child.stdout, signal: o.signal })) {
       let m: any
       try { m = JSON.parse(line) } catch { continue }
       if (m.type === 'stream_event' && !m.parent_tool_use_id) {
         if (m.event.type === 'message_start') round = ''
+        // a tool is starting: a newline ends the line she said first, so it is spoken now and not after the tool
+        if (o.voice && m.event.type === 'content_block_start' && m.event.content_block.type === 'tool_use' && round && !round.endsWith('\n')) {
+          round += '\n'; text += '\n'
+          o.emit({ type: 'text', text: '\n' })
+        }
         if (m.event.type !== 'content_block_delta' || m.event.delta.type !== 'text_delta') continue
         // a new round's text follows the last round's, so keep a space between them
         const t = !round && text && !/\s$/.test(text) ? ' ' + m.event.delta.text : m.event.delta.text

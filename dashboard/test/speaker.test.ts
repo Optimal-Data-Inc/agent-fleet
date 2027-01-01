@@ -24,6 +24,19 @@ describe('Speaker', () => {
     expect(audio.every(a => /^\/api\/opti\/audio\/[a-f0-9]{16}\.m4a$/.test(a.url))).toBe(true)
     expect(audioFile(audio[0].url.split('/').pop()!.replace('.m4a', ''))).toBe('/tmp/28.m4a')
   })
+  it('speaks a short line as soon as its newline comes, without waiting for the end', async () => {
+    const said: string[] = []
+    const s = new Speaker(e => { if (e.type === 'audio') said.push(e.text) }, new AbortController().signal, voice, async () => '/tmp/x.m4a')
+    s.push('On it.')
+    await wait(5)
+    expect(said).toEqual([])
+    s.push('\n')
+    await wait(5)
+    expect(said).toEqual(['On it.'])
+    s.push(' Nine.')
+    await s.end()
+    expect(said).toEqual(['On it.', 'Nine.'])
+  })
   it('falls back to the device when synthesis fails, and skips synthesis for the device engine', async () => {
     const events: Event[] = []
     const s = new Speaker(e => events.push(e), new AbortController().signal, voice, async () => { throw new Error('kokoro down') })

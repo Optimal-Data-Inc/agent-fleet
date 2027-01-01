@@ -1,7 +1,8 @@
 import { mkdtempSync, writeFileSync } from 'node:fs'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Event } from '../server/opti.ts'
 
 // a throwaway Fleet home; `fleet` is a no-op and nothing else is on PATH, so a turn can't reach the Mac, tmux or `claude -p`
@@ -9,7 +10,7 @@ process.env.FLEET_DIR = mkdtempSync(join(tmpdir(), 'fleet-opti-turn-'))
 writeFileSync(join(process.env.FLEET_DIR, 'config.json'), JSON.stringify({ port: 1, key: 'k', owner: 'Will' }))
 process.env.FLEET_BIN = '/usr/bin/true'
 process.env.PATH = mkdtempSync(join(tmpdir(), 'fleet-empty-path-'))
-const { runOpti, runCollected, runRoutine, optiDeps, working } = await import('../server/index.ts')
+const { runOpti, runCollected, runRoutine, optiDeps, server, working } = await import('../server/index.ts')
 const { db, saveConfig } = await import('../server/store.ts')
 const L = await import('../server/opti-local.ts')
 const R = await import('../server/routines.ts')
@@ -75,6 +76,83 @@ describe('runOpti', () => {
     const r = await runCollected('how is the importer doing?', { threadId: L.newThread().id })
     expect(r).toMatchObject({ say: 'All quiet. Nothing needs you.', mode: 'claude', end: false })
     expect(synth).not.toHaveBeenCalled()
+  })
+})
+
+describe('a voice turn', () => {
+  let url = ''
+  beforeAll(async () => {
+    await new Promise<void>(ok => server.listen(0, '127.0.0.1', ok))
+    url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/opti/turn`
+  })
+  afterAll(() => { server.close() })
+  const post = (body: object) => fetch(url, { method: 'POST', headers: { 'X-Fleet-Key': 'k' }, body: JSON.stringify(body) })
+  const sent = async (r: Response) => (await r.text()).split('\n\n').filter(Boolean).map(l => JSON.parse(l.slice(6)) as Event)
+
+  it('tells the brain, and only for a voice turn', async () => {
+    const voices: unknown[] = []
+    optiDeps.brain = async o => { voices.push(o.voice); o.emit({ type: 'text', text: 'Ok.' }); return { text: 'Ok.', usd: 0 } }
+    await sent(await post({ text: 'how is it going?', thread_id: L.newThread().id, voice: true }))
+    await sent(await post({ text: 'how is it going?', thread_id: L.newThread().id }))
+    expect(voices).toEqual([true, false])
+  })
+
+  it('speaks the line before a tool while the tool still runs', async () => {
+    const events: Event[] = []
+    let during: string[] = []
+    optiDeps.brain = async o => {
+      o.emit({ type: 'text', text: 'On it.' }); o.emit({ type: 'text', text: '\n' }) // as the real brain marks a tool's start
+      await new Promise(r => setTimeout(r, 20))
+      during = events.flatMap(e => e.type === 'audio' ? [e.text] : [])
+      return { text: '', usd: 0 }
+    }
+    await runOpti('look it up', { threadId: L.newThread().id, voice: true }, e => events.push(e), new AbortController().signal)
+    expect(during).toEqual(['On it.'])
+    expect(events.at(-1)).toMatchObject({ type: 'done', text: 'On it.' }) // the mark is not part of the reply
+  })
+
+  it('takes a long ramble whole, and says so when it is too long', async () => {
+    const heard: string[] = []
+    optiDeps.brain = async o => { heard.push(o.said); return { text: '', usd: 0 } }
+    const thread_id = L.newThread().id, ramble = 'a'.repeat(12_000)
+    await sent(await post({ text: ramble, thread_id, voice: true }))
+    const events = await sent(await post({ text: ramble + 'a', thread_id, voice: true }))
+    expect(heard).toEqual([ramble])
+    const line = 'That was too long for me, say it in two parts.'
+    expect(events.map(e => e.type)).toEqual(['start', 'text', 'audio', 'done'])
+    expect(events[2]).toMatchObject({ text: line })
+    expect(L.messages(thread_id).slice(-2).map(m => m.text)).toEqual([ramble + 'a', line]) // what he said is kept
+  })
+
+  it('a typed message keeps its limit', async () => {
+    optiDeps.brain = async () => ({ text: '', usd: 0 })
+    const thread_id = L.newThread().id
+    expect((await post({ text: 'a'.repeat(2000), thread_id })).status).toBe(200)
+    const r = await post({ text: 'a'.repeat(2001), thread_id })
+    expect([r.status, await r.text()]).toEqual([400, expect.stringContaining("didn't catch that")])
+  })
+
+  it('talking over her again and again: each turn sees everything said before it', async () => {
+    const t = L.newThread(), saw: Record<string, unknown[]> = {}
+    // saves a moment after it is cut, as the real brain does
+    optiDeps.brain = async o => {
+      saw[o.said] = L.history(t.id).filter(m => m.role === 'user').map(m => m.content)
+      if (o.said !== 'three') {
+        if (!o.signal.aborted) await new Promise(r => o.signal.addEventListener('abort', r))
+        await new Promise(r => setTimeout(r, 50))
+      }
+      L.addTurns(t.id, [{ role: 'user', content: o.said }])
+      if (o.signal.aborted) throw new Error('aborted')
+      return { text: '', usd: 0 }
+    }
+    const one = post({ text: 'one', thread_id: t.id, voice: true })
+    await vi.waitFor(() => expect(saw.one).toBeDefined())
+    const two = post({ text: 'two', thread_id: t.id, voice: true })
+    await new Promise(r => setTimeout(r, 20)) // "two" is still waiting for "one" to be saved
+    const three = post({ text: 'three', thread_id: t.id, voice: true })
+    await Promise.all([one, two, three].map(async r => sent(await r)))
+    expect(saw).toEqual({ one: [], two: ['one'], three: ['one', 'two'] })
+    expect(L.messages(t.id).filter(m => m.who === 'you').map(m => m.text)).toEqual(['one', 'two', 'three'])
   })
 })
 

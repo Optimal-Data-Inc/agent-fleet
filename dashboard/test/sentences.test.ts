@@ -19,6 +19,11 @@ describe('Sentences', () => {
   })
   it('splits on newlines whatever the length', () => {
     expect(new Sentences().push('Yes\nsecond line')).toEqual(['Yes'])
+    const s = new Sentences() // the newline a voice turn sends when a tool starts
+    expect(s.push('On it. ')).toEqual([])
+    expect(s.push('\n')).toEqual(['On it.'])
+    expect(s.push(' Found it. ')).toEqual([])
+    expect(s.flush()).toBe('Found it.')
   })
   it('flush returns what is left', () => {
     const s = new Sentences()

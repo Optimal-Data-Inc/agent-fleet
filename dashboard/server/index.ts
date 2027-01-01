@@ -357,6 +357,8 @@ async function settle(p: L.Proposal, approve: boolean, turn = Date.now()) {
 // voice: the turn came from a voice conversation (only those pause music); speak false: nothing will play it (Siri, `fleet ask`, muted)
 type OptiOpts = { threadId?: number; device?: string; voice?: boolean; speak?: boolean }
 
+const VOICE_MAX = 12_000 // characters in one spoken turn, about 15 minutes of talking
+
 /** What a test swaps out: the brain, what she says of a helper, and the voice engine. */
 export const optiDeps: { brain: typeof brain; report: typeof helperReport; synth?: (text: string, v: Voice) => Promise<string> } = { brain, report: helperReport }
 
@@ -404,6 +406,7 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
   let acted = false // a tool ran something or made a card: past that, a failure never reruns the turn on the other brain
   const speaker = new Speaker(emit, signal, opts.speak === false ? { engine: 'device', voice: '', speed: 1 } : voiceNow(), optiDeps.synth)
   let partial = ''
+  const heard = () => opts.voice ? partial.trimEnd() : partial // without the newline that marks a tool's start
   const out: O.Emit = e => { if (e.type === 'text') { partial += e.text; speaker.push(e.text) } emit(e) }
 
   const meta = (brain: 'claude' | 'offline' | 'instant', extra: { cut?: boolean } = {}) => {
@@ -420,6 +423,8 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
     emit({ type: 'done', text, usd: extra.usd ?? 0, end: extra.end ?? false, did, undo: m.undo, brain })
   }
   const say = (text: string, extra: { end?: boolean } = {}) => { out({ type: 'text', text }); return finish(text, 'instant', extra) }
+
+  if (opts.voice && said.length > VOICE_MAX) return say('That was too long for me, say it in two parts.')
 
   if (L.isGoodbye(said)) return say(['Later.', 'Go.', "I'm here if you need me."][Math.floor(Math.random() * 3)], { end: true })
 
@@ -511,10 +516,10 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
 
   if (aiOrder()[0] === 'claude' && !aiStatus().claude) {
     try {
-      const r = await optiDeps.brain({ said: ask, thread: t, context, memory: L.memory(), hooks, emit: out, signal })
-      return finish(partial, 'claude', { usd: r.usd })
+      const r = await optiDeps.brain({ said: ask, thread: t, context, memory: L.memory(), hooks, emit: out, signal, voice: opts.voice })
+      return finish(heard(), 'claude', { usd: r.usd })
     } catch (e) {
-      if (signal.aborted) { saveCut(partial, 'claude'); return }
+      if (signal.aborted) { saveCut(heard(), 'claude'); return }
       const why = (e as Error).message
       console.error('opti:', why)
       if (partial || acted) { await speaker.end(); emit({ type: 'error', message: why }); saveCut(`${partial} (${why})`.trim(), 'claude'); return }
@@ -612,8 +617,9 @@ export async function tendHelpers(now = Date.now()) {
   }))
 }
 
-/** Opti turns still running, by conversation: a listener leaving doesn't stop one, the next turn there or a stop does. */
-export const liveTurns = new Map<number, AbortController>()
+/** Opti turns still running, by conversation: a listener leaving doesn't stop one, the next turn there or a stop does.
+ *  `over` settles once a turn has saved what it got to. */
+export const liveTurns = new Map<number, { ac: AbortController; over: Promise<void> }>()
 
 /** A scheduled routine: its own thread, nobody listening, the reply pushed to every device. */
 export async function runRoutine(r: R.Routine) {
@@ -1055,7 +1061,7 @@ const routes: [string, RegExp, Route][] = [
     L.remember(text, str(b.section, 60))
     return { ok: true }
   }],
-  ['POST', /^\/api\/(?:opti|jarvis)\/stop$/, async req => { liveTurns.get(int((await body(req)).thread_id))?.abort(); return { ok: true } }],
+  ['POST', /^\/api\/(?:opti|jarvis)\/stop$/, async req => { liveTurns.get(int((await body(req)).thread_id))?.ac.abort(); return { ok: true } }],
   ['GET', /^\/api\/(?:opti|jarvis)\/threads$/, async () => L.threads()],
   ['POST', /^\/api\/(?:opti|jarvis)\/threads$/, async () => L.newThread()],
   ['GET', /^\/api\/(?:opti|jarvis)\/threads\/(\d+)$/, async (_req, [id]) => {
@@ -1562,29 +1568,35 @@ export const server = createServer(async (req, res) => {
     // Opti's turn as a stream: text as it's written, each sentence's audio as it's made, cards, and a final done
     if (url.pathname === '/api/opti/turn' && req.method === 'POST') {
       const b = await body(req)
-      const said = str(b.text, 2000).trim()
+      const voice = b.voice === true, asked = typeof b.thread_id === 'number' ? b.thread_id : undefined
+      const said = str(b.text, voice ? Infinity : 2000).trim() // a spoken turn over VOICE_MAX gets a spoken answer
       if (!said) throw new HttpError(400, "didn't catch that")
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' })
       res.flushHeaders()
-      const ac = new AbortController()
+      const ac = new AbortController(), { promise: over, resolve: saved } = Promise.withResolvers<void>(), live = { ac, over }
       // The response's close means the listener left: a phone that went to another app, as often as a stop. So the turn
       // keeps going and its reply is saved and pushed; only a new turn in the same conversation (talking over her,
       // asking again) or /api/opti/stop cuts it.
       let gone = false, threadId = 0, reply = ''
       res.on('close', () => { if (!res.writableFinished) gone = true })
-      if (typeof b.thread_id === 'number') liveTurns.get(b.thread_id)?.abort()
+      const before = asked === undefined ? undefined : liveTurns.get(asked)
+      before?.ac.abort()
+      if (asked !== undefined) liveTurns.set(asked, live) // now, not at start: a third turn must find this one while it waits
       const emit: O.Emit = e => {
-        if (e.type === 'start') { threadId = e.thread_id; liveTurns.set(threadId, ac) }
+        if (e.type === 'start') { threadId = e.thread_id; liveTurns.set(threadId, live) }
         if (e.type === 'done') reply = e.text
         if (e.type === 'error') reply = `That didn't work: ${e.message}`
         if (!gone && !res.writableEnded && !res.destroyed) res.write(`data: ${JSON.stringify(e)}\n\n`)
       }
       try {
-        await runOpti(said, { threadId: typeof b.thread_id === 'number' ? b.thread_id : undefined, device: str(b.device, 10), voice: b.voice === true, speak: b.speak !== false }, emit, ac.signal)
+        // her history must hold what the cut turn was asked. At most 3 seconds: the offline brain and the ranker can't be cut short
+        if (before) await Promise.race([before.over, new Promise(ok => setTimeout(ok, 3000))])
+        await runOpti(said, { threadId: asked, device: str(b.device, 10), voice, speak: b.speak !== false }, emit, ac.signal)
       } catch (e) {
         emit({ type: 'error', message: (e as Error).message })
       } finally {
-        if (liveTurns.get(threadId) === ac) liveTurns.delete(threadId)
+        for (const id of [asked, threadId]) if (id !== undefined && liveTurns.get(id) === live) liveTurns.delete(id)
+        saved()
       }
       if (gone && !ac.signal.aborted && reply) pushAll({ title: 'Opti', body: reply.slice(0, 600), url: `/#/opti/thread/${threadId}`, tag: `opti-${threadId}` }).catch(() => {})
       console.log(`/api/opti/turn: ${said.length} chars in ${((Date.now() - t0) / 1000).toFixed(1)}s${ac.signal.aborted ? ' (cut)' : ''}`)

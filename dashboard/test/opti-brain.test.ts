@@ -119,9 +119,9 @@ const path = process.env.PATH
 const delta = (text: string) => ({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } })
 const start = { type: 'stream_event', event: { type: 'message_start' } }
 const result = { type: 'result', is_error: false, total_cost_usd: 0.02, usage: { input_tokens: 5, output_tokens: 7 } }
-const say = (said: string, t = L.newThread(), signal = new AbortController().signal) => {
+const say = (said: string, t = L.newThread(), signal = new AbortController().signal, voice = false) => {
   const events: Event[] = []
-  return { t, events, done: brain({ said, thread: t, context: 'Agents: none', memory: 'likes it quiet', hooks: noop, emit: e => events.push(e), signal }) }
+  return { t, events, done: brain({ said, thread: t, context: 'Agents: none', memory: 'likes it quiet', hooks: noop, emit: e => events.push(e), signal, voice }) }
 }
 
 describe('brain', () => {
@@ -164,6 +164,34 @@ describe('brain', () => {
     ac.abort()
     await expect(done).rejects.toThrow()
     expect(L.history(t.id)).toEqual([{ role: 'user', content: 'go on' }, { role: 'assistant', content: 'Half of (cut off)' }])
+  })
+  it('is cut at once even when Claude is slow to quit, and when it was cut before it began', async () => {
+    fakeClaude([start, delta('Half of')], 'trap "" TERM; sleep 3')
+    const ac = new AbortController(), a = say('go on', undefined, ac.signal)
+    while (!a.events.length) await new Promise(r => setTimeout(r, 10))
+    const t0 = Date.now()
+    ac.abort()
+    await expect(a.done).rejects.toThrow()
+    expect(Date.now() - t0).toBeLessThan(1000)
+    const b = say('and this', a.t, ac.signal)
+    await expect(b.done).rejects.toThrow()
+    expect(L.history(a.t.id).map(m => m.content)).toEqual(['go on', 'Half of (cut off)', 'and this', '(cut off)'])
+  })
+  it('a voice turn may say a line before a slow tool, and ends that line when the tool starts', async () => {
+    const tool = { type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'tool_use', name: 'mcp__opti__work' } } }
+    const lines = [start, delta('On it.'), tool, tool, start, tool, start, delta('Nine.'), result]
+    const texts = (events: Event[]) => events.map(e => e.type === 'text' ? e.text : '')
+    const saw = fakeClaude(lines)
+    const spoken = say('when does it close', undefined, undefined, true)
+    await spoken.done
+    expect(texts(spoken.events)).toEqual(['On it.', '\n', 'Nine.'])
+    expect(saw('args')).toContain('say one short line first')
+    expect(saw('args')).not.toContain('never narrate what you are about to do')
+    const typed = say('when does it close')
+    await typed.done
+    expect(texts(typed.events)).toEqual(['On it.', ' Nine.'])
+    expect(saw('args')).toContain(O.SYSTEM)
+    expect(O.SYSTEM).toContain('never apologize, never narrate what you are about to do. Use "do"')
   })
   it('a transcript stays bounded', () => {
     expect(transcript([{ role: 'user', content: [{ type: 'tool_result', content: 'x'.repeat(9000) }] }]).length).toBeLessThan(4100)
