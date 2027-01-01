@@ -249,10 +249,35 @@ final class Stub: URLProtocol {
 }
 
 @Test func optiTellsYourVoiceFromHers() {
-    let hers = "Three agents are running. The shopping one needs you."
-    #expect(OptiModel.isInterruption("wait stop", over: hers))
-    #expect(!OptiModel.isInterruption("agents are running", over: hers)) // her own words coming back through the mic
-    #expect(!OptiModel.isInterruption("stop", over: hers))               // one word is too easy to mishear
+    let hers = "Three agents are running. The shopping one needs you. I’m on it."
+    func count(_ heard: String) -> Int { OptiModel.notHers(heard, over: hers).count }
+    #expect(count("agents are running") == 0) // her own words coming back through the mic
+    #expect(count("the shopping one needs you I'm on it") == 0)
+    #expect(count("stop") == 1)
+    #expect(count("agents are running wait") == 1)
+    #expect(count("agents are running the agents") == 1) // her words, but not in her order
+    #expect(count("") == 0)
+    #expect(OptiModel.yours("agents are running Wait, the shopping one is done.", over: hers) == "Wait, the shopping one is done.")
+    #expect(OptiModel.yours("yeah agents are running no stop", over: hers, past: 1) == "no stop") // "yeah" was the room
+    #expect(OptiModel.yours("The shopping one.", over: "") == "The shopping one.") // your own turn is never trimmed
+}
+
+@Test func optiYieldsToYouAndNotToTheRoom() {
+    #expect(OptiModel.yield(to: 0, speaking: true) == .ignore)
+    #expect(OptiModel.yield(to: 1, speaking: true) == .pause) // she waits for a second word, then goes on
+    #expect(OptiModel.yield(to: 2, speaking: true) == .stop)
+    #expect(OptiModel.yield(to: 2, speaking: false) == .ignore) // silently working: the room, not you
+    #expect(OptiModel.yield(to: 3, speaking: false) == .stop)
+}
+
+@Test func optiShowsAThoughtYouCarriedOnAsOneBubble() {
+    let first = OptiLine(mine: true, text: "check the calendar")
+    var half = OptiLine(mine: false, text: "You have", cut: true)
+    #expect(OptiModel.adding("and the weather", to: [first, half]).map(\.text) == ["check the calendar and the weather"])
+    half.proposals = [7] // a card waiting for an OK stays
+    #expect(OptiModel.adding("and the weather", to: [first, half]).map(\.text) == ["check the calendar", "You have", "and the weather"])
+    #expect(OptiModel.adding("thanks", to: [first, OptiLine(mine: false, text: "Nothing today.")]).count == 3) // a whole answer stays
+    #expect(OptiModel.adding("hi", to: []).map(\.text) == ["hi"])
 }
 
 @Test func notesWaitWhileTheMacIsOffAndGoWhenItAnswers() async {

@@ -26,6 +26,7 @@ struct OptiLine: Identifiable {
     var undo: Double?
     var undone = false
     var proposals: [Int] = []
+    var cut = false // you talked over her before the reply was whole
 }
 
 /// One conversation with Opti: the stream of a turn, what it says out loud, and listening for the next thing you say.
@@ -51,6 +52,8 @@ final class OptiModel: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDeleg
     @ObservationIgnored var onChanged: () -> Void = {}
     @ObservationIgnored private var turn: Task<Void, Never>?
     @ObservationIgnored private var ended = false
+    @ObservationIgnored private var reached = false  // the server has this turn: before that, cancelling it would lose your words
+    @ObservationIgnored private var answered = false // her whole reply is here, even if she is still reading it out
     private(set) var lastId = 0 // the newest message loaded from the server
     /// A helper reported here after what's on screen, and nothing is going on that loading it would cut off.
     func behind(_ reports: [String: Int]) -> Bool { !busy && threadId.map { (reports[String($0)] ?? 0) > lastId } ?? false }
@@ -62,8 +65,8 @@ final class OptiModel: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDeleg
         let text = said.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, let client else { return }
         turn?.cancel(); stopSpeaking()
-        lines.append(OptiLine(mine: true, text: text)); lines.append(OptiLine(mine: false, text: ""))
-        work = "thinking"; busy = true; ended = false
+        lines = Self.adding(text, to: lines) + [OptiLine(mine: false, text: "")]
+        work = "thinking"; busy = true; ended = false; reached = false; answered = false
         if voice != .off { voice = .thinking; spoken = ""; if bargeIn { listen(interrupting: true) } }
         let mute = muted
         turn = Task {
@@ -74,7 +77,8 @@ final class OptiModel: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDeleg
                 req.timeoutInterval = 300
                 let (bytes, res) = try await client.session.bytes(for: req)
                 guard (res as? HTTPURLResponse)?.statusCode == 200 else { throw FleetError.server("Opti didn't answer (HTTP \((res as? HTTPURLResponse)?.statusCode ?? 0)).", 0) }
-                for try await line in bytes.lines where line.hasPrefix("data: ") {
+                reached = true; overhear(under)
+                for try await line in bytes.lines where !Task.isCancelled && line.hasPrefix("data: ") { // lines already buffered outlive a cancel
                     if let e = try? FleetClient.decoder.decode(OptiEvent.self, from: Data(line.dropFirst(6).utf8)) { handle(e, mute: mute) }
                 }
             } catch is CancellationError { return } catch let e as URLError where e.code == .cancelled { return } catch {
@@ -86,6 +90,7 @@ final class OptiModel: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDeleg
             }
             guard !Task.isCancelled else { return }
             await speakingDone()
+            guard !Task.isCancelled else { return } // you talked over her: a new listen() here would drop the words you had begun
             busy = false
             if voice != .off { if ended { endVoice() } else { listen() } }
         }
@@ -134,6 +139,14 @@ final class OptiModel: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDeleg
         if busy, !playing, events == seen, threadId == self.threadId { await open(threadId) }
     }
 
+    /// Your message on screen. After a reply you cut off it continues your last bubble and the half-answer goes, unless that
+    /// holds a card waiting for your OK. Display only: the server has both parts and joins them itself.
+    nonisolated static func adding(_ said: String, to lines: [OptiLine]) -> [OptiLine] {
+        guard let half = lines.last, half.cut, half.proposals.isEmpty, var mine = lines.dropLast().last, mine.mine else { return lines + [OptiLine(mine: true, text: said)] }
+        mine.text += " " + said
+        return lines.dropLast(2) + [mine]
+    }
+
     private static var device: String {
         #if os(macOS)
         "mac"
@@ -146,10 +159,10 @@ final class OptiModel: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDeleg
     func handle(_ e: OptiEvent, mute: Bool) {
         events += 1
         switch e.type {
-        case "start": if let id = e.threadId, id != threadId { threadId = id; UserDefaults.standard.set(id, forKey: "opti.thread"); if title.isEmpty { title = String(lines.first?.text.prefix(70) ?? "") } }
+        case "start": if let id = e.threadId, id != threadId { threadId = id; UserDefaults.standard.set(id, forKey: "opti.thread"); if title.isEmpty { title = String(lines.first?.text.prefix(70) ?? "") } }; overhear(under)
         case "text": work = nil; patchLast { $0.text += e.text ?? "" }
         case "working": work = e.label
-        case "audio": if !mute { if voice == .thinking { voice = .speaking }; enqueue(url: e.url ?? "", text: e.text ?? "") }
+        case "audio": if !mute { if voice == .thinking { strays = Self.notHers(under, over: spoken).count; voice = .speaking }; enqueue(url: e.url ?? "", text: e.text ?? "") }
         case "card":
             work = nil
             if let c = e.card {
@@ -160,9 +173,9 @@ final class OptiModel: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDeleg
         case "done":
             work = nil
             patchLast { if let t = e.text, !t.isEmpty { $0.text = t }; $0.did = e.did ?? []; $0.undo = e.undo }
-            ended = e.end ?? false
+            ended = e.end ?? false; answered = true
             if !(e.did ?? []).isEmpty { onChanged() }
-        case "error": work = nil; patchLast { $0.text = "\($0.text) (\(e.message ?? "error"))".trimmingCharacters(in: .whitespaces) }
+        case "error": work = nil; answered = true; patchLast { $0.text = "\($0.text) (\(e.message ?? "error"))".trimmingCharacters(in: .whitespaces) }
         default: break
         }
     }
@@ -200,6 +213,7 @@ final class OptiModel: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDeleg
         turn?.cancel(); stopSpeaking()
         threadId = nil; lastId = 0; title = ""; lines = []; cards = []; proposals = [:]; busy = false; work = nil
         UserDefaults.standard.removeObject(forKey: "opti.thread")
+        if voice != .off { listen() }
     }
 
     /// `quiet`: a report came in on its own, so a turn that began meanwhile is left alone.
@@ -236,13 +250,16 @@ final class OptiModel: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDeleg
     @ObservationIgnored private var player: AVAudioPlayer?
     @ObservationIgnored private let synth = AVSpeechSynthesizer()
     @ObservationIgnored private var playing = false
+    @ObservationIgnored private var held = false // paused mid-sentence on your first word
     @ObservationIgnored private var waiters: [CheckedContinuation<Void, Never>] = []
 
     private func enqueue(url: String, text: String) { spoken += " " + text; queue.append((url, text)); if !playing { playNext() } }
 
     private func playNext() {
+        player = nil // finished: resuming after a hold must not play it again
         guard !queue.isEmpty else {
             playing = false
+            if voice == .speaking { voice = .thinking } // silent again, perhaps for as long as a tool runs
             waiters.forEach { $0.resume() }; waiters = []
             return
         }
@@ -250,8 +267,11 @@ final class OptiModel: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDeleg
         let item = queue.removeFirst()
         Task {
             Self.audioSession(recording: false)
-            if !item.url.isEmpty, let client, let data = try? await client.data(client.request("GET", item.url)), let p = try? AVAudioPlayer(data: data) {
-                guard playing else { return }
+            var p: AVAudioPlayer?
+            if !item.url.isEmpty, let client, let data = try? await client.data(client.request("GET", item.url)) { p = try? AVAudioPlayer(data: data) }
+            while held { try? await Task.sleep(for: .seconds(0.05)) }
+            guard playing else { return }
+            if let p {
                 player = p; p.delegate = self; p.play()
             } else if !item.text.isEmpty {
                 synth.delegate = self
@@ -263,11 +283,13 @@ final class OptiModel: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDeleg
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) { Task { @MainActor in self.playNext() } }
 
     func stopSpeaking() {
-        queue = []; playing = false
+        queue = []; playing = false; held = false
         player?.stop(); player = nil
         synth.stopSpeaking(at: .immediate)
         waiters.forEach { $0.resume() }; waiters = []
     }
+    private func hold() { held = true; player?.pause(); synth.pauseSpeaking(at: .immediate) }
+    private func release() { guard held else { return }; held = false; player?.play(); synth.continueSpeaking() }
     private func speakingDone() async { if playing { await withCheckedContinuation { waiters.append($0) } } }
 
     private static func audioSession(recording: Bool) {
@@ -281,22 +303,70 @@ final class OptiModel: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDeleg
     }
 
     // MARK: listening
-    // With bargeIn on, the mic stays open while Opti thinks and speaks (echo cancelled), and two or more words that
-    // aren't her own stop her and start your turn. Off: the mic closes until she's done.
+    // With bargeIn on, the mic stays open while Opti thinks and speaks (echo cancelled). While she speaks, your first word
+    // pauses her and a second within a second stops her and starts your turn; without one she goes on. While she is silent,
+    // one or two words are the room and three are you carrying on. Off: the mic closes until she's done.
     @ObservationIgnored private var interrupting = false
     @ObservationIgnored private var spoken = "" // what she has said this turn, to tell her voice from yours
 
-    /// Words you said, not an echo of what she is saying: at least two, and not a run of her own words.
-    nonisolated static func isInterruption(_ heard: String, over spoken: String) -> Bool {
-        let norm: (String) -> [String] = { $0.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "'" }).map(String.init) }
-        let h = norm(heard)
-        return h.count >= 2 && !norm(spoken).joined(separator: " ").contains(h.joined(separator: " "))
+    @ObservationIgnored private var under = ""  // what this recogniser heard underneath her
+    @ObservationIgnored private var strays = 0  // words in it that don't count toward stopping her
+    @ObservationIgnored private var settled = 0 // the strays nothing followed: not part of what you say next
+    @ObservationIgnored private var doubt: Task<Void, Never>?
+
+    enum Yield { case ignore, pause, stop }
+    nonisolated static let secondWordS = 1.0
+    /// What `count` words that aren't hers mean.
+    nonisolated static func yield(to count: Int, speaking: Bool) -> Yield {
+        if speaking { return count >= 2 ? .stop : count == 1 ? .pause : .ignore }
+        return count >= 3 ? .stop : .ignore
+    }
+    nonisolated private static func words(_ s: String) -> [Substring] { s.split { !$0.isLetter && !$0.isNumber && $0 != "'" && $0 != "’" } }
+    /// Which words of `heard` aren't her own voice coming back: her echo keeps her order, so what doesn't line up is you.
+    nonisolated static func notHers(_ heard: String, over spoken: String) -> [Int] {
+        let norm: (String) -> [String] = { words($0).map { $0.lowercased().replacing("’", with: "'") } }
+        return norm(heard).difference(from: norm(spoken)).insertions.map { if case .insert(let at, _, _) = $0 { at } else { 0 } }
+    }
+    /// Your part of `heard`: all of it from your first word on, past any strays.
+    nonisolated static func yours(_ heard: String, over spoken: String, past strays: Int = 0) -> String {
+        let new = notHers(heard, over: spoken)
+        return strays < new.count ? String(heard[words(heard)[new[strays]].startIndex...]) : heard
+    }
+
+    /// The mic heard something while it's her turn.
+    private func overhear(_ text: String) {
+        guard interrupting, voice == .thinking || voice == .speaking else { return }
+        under = text
+        let count = Self.notHers(text, over: spoken).count
+        strays = min(strays, count); settled = min(settled, count) // the recogniser took a word back
+        switch Self.yield(to: count - strays, speaking: voice == .speaking) {
+        case .stop:
+            doubt?.cancel()
+            if reached, threadId != nil { barge() } // else the moment it gets there: both call this again
+        case .pause: if !held { hold(); settle(after: Self.secondWordS) }
+        case .ignore: if voice == .thinking, count > strays { settle(after: pauseS) }
+        }
+    }
+    /// Nothing followed: those words were the room, and she goes on.
+    private func settle(after seconds: Double) {
+        doubt?.cancel()
+        doubt = Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            strays = Self.notHers(under, over: spoken).count; settled = strays
+            release()
+        }
     }
     private func barge() {
         interrupting = false
         turn?.cancel(); stopSpeaking()
         busy = false; work = nil; voice = .listening
-        patchLast { if $0.text.isEmpty { $0.text = "(stopped)" } }
+        patchLast { $0.cut = !answered; if $0.text.isEmpty { $0.text = "(stopped)" } }
+        hear(under)
+    }
+    private func hear(_ text: String) {
+        heard = Self.yours(text, over: spoken, past: settled)
+        armPause(seconds: Self.wait(after: heard, pause: pauseS, think: thinkS))
     }
 
     @ObservationIgnored private let engine = AVAudioEngine()
@@ -325,6 +395,7 @@ final class OptiModel: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDeleg
 
     private func stopListening() {
         pause?.cancel(); pause = nil
+        doubt?.cancel(); release()
         recognition?.cancel(); recognition = nil
         request?.endAudio(); request = nil
         if engine.isRunning { engine.stop(); engine.inputNode.removeTap(onBus: 0) }
@@ -335,8 +406,8 @@ final class OptiModel: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDeleg
         interrupting = mode
         guard voice != .off else { return }
         guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable else { return endVoice("Voice input isn't available right now. Use the keyboard's mic key to dictate instead.") }
-        if !mode { voice = .listening }
-        heard = ""
+        if !mode { voice = .listening; spoken = "" } // she's done: everything from here is you
+        heard = ""; under = ""; strays = 0; settled = 0
         Self.audioSession(recording: true)
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.shouldReportPartialResults = true
@@ -353,12 +424,14 @@ final class OptiModel: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDeleg
                 // read as you interrupting her, and cancelled the question you had just asked.
                 guard self.request === req else { return }
                 if self.interrupting {
-                    // listening underneath her: only a real interruption counts, and a recogniser that gives up is restarted
-                    if let result, Self.isInterruption(result.bestTranscription.formattedString, over: self.spoken) { self.barge() }
-                    else if error != nil, self.voice == .thinking || self.voice == .speaking { try? await Task.sleep(for: .seconds(0.5)); if self.interrupting { self.listen(interrupting: true) } }
-                    if self.interrupting { return }
+                    if let result { self.overhear(result.bestTranscription.formattedString) }
+                    // a recogniser that gives up, or just ends, is restarted so she never goes deaf to you
+                    guard self.interrupting, error != nil || result?.isFinal == true, self.voice == .thinking || self.voice == .speaking else { return }
+                    if error != nil { try? await Task.sleep(for: .seconds(0.5)) }
+                    if self.interrupting, self.request === req { self.listen(interrupting: true) }
+                    return
                 }
-                if let result { self.heard = result.bestTranscription.formattedString; self.armPause(seconds: Self.wait(after: self.heard, pause: self.pauseS, think: self.thinkS)) }
+                if let result { self.hear(result.bestTranscription.formattedString) }
                 if error != nil && self.heard.isEmpty && self.voice == .listening { self.armPause(seconds: 0.1, giveUp: true) }
             }
         }

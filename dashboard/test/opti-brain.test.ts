@@ -187,10 +187,12 @@ describe('brain', () => {
     expect(texts(spoken.events)).toEqual(['On it.', '\n', 'Nine.'])
     expect(saw('args')).toContain('say one short line first')
     expect(saw('args')).not.toContain('never narrate what you are about to do')
+    expect(saw('args')).toContain('answer both together as one request')
     const typed = say('when does it close')
     await typed.done
     expect(texts(typed.events)).toEqual(['On it.', ' Nine.'])
     expect(saw('args')).toContain(O.SYSTEM)
+    expect(saw('args')).not.toContain('answer both together as one request')
     expect(O.SYSTEM).toContain('never apologize, never narrate what you are about to do. Use "do"')
   })
   it('a transcript stays bounded', () => {

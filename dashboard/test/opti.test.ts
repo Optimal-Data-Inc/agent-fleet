@@ -80,6 +80,14 @@ describe('ranking requests', () => {
     for (const q of ['what should I do next?', 'rank my notes', 'prioritize my ideas', 'sort my notes by what is important', "what's most important"]) expect(wantsRanking(q)).toBe(true)
     for (const q of ['what needs me?', 'idea: rank the vendors', 'tell checkout yes']) expect(wantsRanking(q)).toBe(false)
   })
+  it('a long spoken thought that holds a command is not one', () => {
+    expect(wantsRanking("so I was talking to Sam about the launch and honestly what's important is that the prices are right")).toBe(false)
+    expect(instant('what I was thinking is that the whole checkout flow needs a rewrite and you should help me', agents)).toBeNull()
+    const home = [agent('home-page')]
+    expect(instant('tell me honestly what you think about the new plan for the launch and whether we wait', home)).toBeNull()
+    const order = 'move the button to the left and make it green and then run the tests again'
+    expect(instant(`tell checkout ${order}`, agents)!.actions[0]).toMatchObject({ type: 'reply', text: order }) // a long message for an agent still goes
+  })
 })
 
 describe('ending a conversation', () => {

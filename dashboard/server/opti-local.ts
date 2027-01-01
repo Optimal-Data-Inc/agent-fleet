@@ -263,18 +263,22 @@ export function summary(agents: Agent[]): string {
   return parts.join(' ')
 }
 
+// a command is short; the same words inside a long spoken thought are not one
+const isLong = (said: string) => said.trim().split(/\s+/).length > 12
+
 /** Common requests answered instantly without a model call. Anything it doesn't recognise goes to Claude. */
 export function instant(said: string, agents: Agent[]): JarvisReply | null {
   const t = said.trim().replace(/[.!]+$/, '')
   // "what does the clerk need from me?": read its open questions out, no model needed
-  const asked = /^(what|which|any|does|has)\b.*\b(needs?|wants?|ask(ing|ed)?|questions?)\b/i.test(t) && (db.prepare('SELECT name, title FROM roles').all() as { name: string; title: string }[])
+  const long = isLong(t)
+  const asked = !long && /^(what|which|any|does|has)\b.*\b(needs?|wants?|ask(ing|ed)?|questions?)\b/i.test(t) && (db.prepare('SELECT name, title FROM roles').all() as { name: string; title: string }[])
     .find(r => new RegExp(`\\b(${[r.name, r.title].map(s => s.replace(/[^\w ]/g, '')).join('|')})\\b`, 'i').test(t))
   if (asked) {
     const qs = db.prepare("SELECT text FROM role_items WHERE role = ? AND kind = 'question' AND status = 'open' ORDER BY id").all(asked.name) as { text: string }[]
     const cards = (db.prepare("SELECT count(*) AS n FROM role_items WHERE role = ? AND kind = 'proposal' AND status = 'open'").get(asked.name) as { n: number }).n
     return { say: `${qs.length ? `${asked.title} has ${qs.length === 1 ? 'one question' : `${qs.length} questions`}. ${qs.map((q, n) => `${qs.length > 1 ? `${n + 1}: ` : ''}${q.text.replace(/[?.]*$/, '?')}`).join(' ')} You can answer me here.` : `${asked.title} has no questions for you right now.`}${cards ? ` ${cards === 1 ? 'One card waits' : `${cards} cards wait`} on its desk in the Team tab.` : ''}`, actions: [] }
   }
-  if (/^(status|what'?s (going on|happening|up)|(what|who|which agents?)\b.*\b(needs?|waiting)\b.*\bme\b|anything need(s)? me)\??$/i.test(t))
+  if (!long && /^(status|what'?s (going on|happening|up)|(what|who|which agents?)\b.*\b(needs?|waiting)\b.*\bme\b|anything need(s)? me)\??$/i.test(t))
     return { say: summary(agents), actions: [] }
 
   let m = t.match(/^(?:idea|note|todo|add (?:an )?idea)\s*[:,-]?\s+(.+)$/i)
@@ -288,7 +292,7 @@ export function instant(said: string, agents: Agent[]): JarvisReply | null {
   }
 
   m = t.match(/^(?:tell|answer|reply to|say to)\s+([\w.-]+)\s*[:,]?\s+(.+)$/i)
-  if (m) {
+  if (m && !(long && /^(me|us)$/i.test(m[1]))) { // "tell me…" matches any agent with "me" in its name
     const a = findAgent(agents, m[1])
     if (a === 'ambiguous') return { say: `More than one agent matches ${m[1]}. Which one?`, actions: [] }
     if (a) {
@@ -307,7 +311,7 @@ export function instant(said: string, agents: Agent[]): JarvisReply | null {
 
 /** "what should I do next", "rank my notes", "prioritize my ideas", "sort my notes by importance" */
 export const wantsRanking = (said: string) =>
-  /\b(what should i (do|work on|tackle) (next|first|now)|what('?s| is) (most )?important|(rank|prioriti[sz]e|triage)\b.*\b(notes?|ideas?|todos?|tasks?|lists?)|sort\b.*\b(notes?|ideas?|tasks?)\b.*\b(importan|priorit))/i.test(said)
+  !isLong(said) && /\b(what should i (do|work on|tackle) (next|first|now)|what('?s| is) (most )?important|(rank|prioriti[sz]e|triage)\b.*\b(notes?|ideas?|todos?|tasks?|lists?)|sort\b.*\b(notes?|ideas?|tasks?)\b.*\b(importan|priorit))/i.test(said)
 
 /** Mac requests answered without Claude: music controls, what's playing, today's/tomorrow's calendar, opening an app. */
 export function instantMac(said: string): { argv: string[]; say?: string } | null {

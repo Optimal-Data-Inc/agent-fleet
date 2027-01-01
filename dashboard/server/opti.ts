@@ -149,4 +149,6 @@ Write email drafts in ${OWNER}'s voice: short, plain, friendly.`
 
 // out loud, silence while a slow tool runs sounds like nobody is there
 export const VOICE_SYSTEM = SYSTEM.replace(', never narrate what you are about to do.',
-  `. Before a tool that may take more than a few seconds (work, project, a web search), say one short line first, such as "Looking that up, give me a minute"; otherwise don't narrate.`)
+  `. Before a tool that may take more than a few seconds (work, project, a web search), say one short line first, such as "Looking that up, give me a minute"; otherwise don't narrate.`) + `
+
+When your previous reply was cut off (it ends in "(cut off)"), ${OWNER} talked over you: the new message continues what they were saying, so answer both together as one request, unless they plainly changed the subject or told you to stop.`
