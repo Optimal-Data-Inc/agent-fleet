@@ -33,8 +33,12 @@ final class Fleet {
     /// Set to open the search palette (the agents list's magnifier).
     var search = false
     /// Set by a widget, a Control Center button or a fleet:// link: "opti" (start listening), "new" (new agent), "note"
-    /// (new note). The screen that owns it acts and clears it.
+    /// (new note), "flow" (start the round), "team/…" or one of More's pages. The screen that owns it acts and clears it.
     var route: String?
+    /// Flow is open, over whatever tab is showing.
+    var flow = false
+    /// Set when Opti opens a screen from inside the app: a fleet:// link without the scheme. The shell goes there and clears it.
+    var goTo: String?
 
     var client: FleetClient? { conn.map { FleetClient(conn: $0) } }
     private var loop: Task<Void, Never>?

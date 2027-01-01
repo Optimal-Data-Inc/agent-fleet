@@ -38,9 +38,13 @@ struct FlowView: View {
             }
         }
         .interactiveDismissDisabled(started)
-        .onAppear {
-            let live = Set(agents.map(\.name)), last = Set(saved.split(separator: "\n").map(String.init)).intersection(live)
-            round = last.isEmpty ? Set(Self.waiting(agents)) : last
+        .onAppear { round = Self.round(saved: saved, agents) }
+        // fleet://flow or Opti: straight into the round, once the agents are here. With nobody to put in it, the picker stays
+        .task(id: fleet.route == "flow" && fleet.loaded) {
+            guard fleet.route == "flow", fleet.loaded else { return }
+            fleet.route = nil
+            if round.isEmpty { round = Self.round(saved: saved, agents) } // the app was still starting when this opened
+            if !started, !round.isEmpty { started = true; next() }
         }
         // your reply set it working (or it ended): on to the next
         .onChange(of: waiting) { if started, current == nil || !waiting.contains(current!) { next() } }
@@ -56,6 +60,12 @@ struct FlowView: View {
             }.foregroundStyle(.primary)
         }
         .navigationTitle("Flow: pick the round")
+    }
+
+    /// The round to offer: the last one's agents that still run, else everyone waiting.
+    static func round(saved: String, _ agents: [Agent]) -> Set<String> {
+        let last = Set(saved.split(separator: "\n").map(String.init)).intersection(agents.map(\.name))
+        return last.isEmpty ? Set(waiting(agents)) : last
     }
 
     private func next() { (current, skipped) = Self.pick(waiting: waiting, skipped: skipped, current: current) }

@@ -137,6 +137,7 @@ export function Opti({ live, onClose, onOpen, onChanged, asPage, shown, talk, th
           patchLast(l => ({ ...l, text: e.text || l.text, meta: { ...l.meta, did: e.did, undo: e.undo, brain: e.brain } }))
           ended.current = e.end
           if (e.did.length) onChanged()
+          if (e.screen) { onClose(); location.hash = `#/${e.screen}` } // the conversation goes on behind it
         },
         error: m => { answered.current = true; setWork(null); patchLast(l => ({ ...l, text: `${l.text} (${m})`.trim() })) },
       }, ac.signal)

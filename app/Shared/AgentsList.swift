@@ -10,7 +10,6 @@ struct AgentsList: View {
     @State private var dialog: Dialog?
     @State private var newAgent: NewAgentSeed?
     @State private var text = ""
-    @State private var flow = false
     @State private var editAreas = false
     @State private var moving = false
 
@@ -84,12 +83,11 @@ struct AgentsList: View {
                 Button("New agent", systemImage: "plus") { newAgent = NewAgentSeed(folderId: folder == 0 ? nil : folder) }.keyboardShortcut("n")
             }
             if !fleet.projects.isEmpty { ToolbarItem(placement: .navigation) { projectMenu } }
-            ToolbarItem(placement: .automatic) { Button("Flow", systemImage: "arrow.triangle.2.circlepath") { flow = true } }
+            ToolbarItem(placement: .automatic) { Button("Flow", systemImage: "arrow.triangle.2.circlepath") { fleet.flow = true } }
             ToolbarItem(placement: .automatic) { folderMenu }
             ToolbarItem(placement: .automatic) { Button("Search", systemImage: "magnifyingglass") { fleet.search = true } }
         }
         .sheet(item: $newAgent) { seed in NewAgentSheet(seed: seed) { selection = $0 } }
-        .sheet(isPresented: $flow) { FlowView() }
         .sheet(isPresented: $editAreas) { AreasSheet() }
         .sheet(isPresented: $moving) { MoveAgentsSheet() }
         .onChange(of: fleet.route, initial: true) { if fleet.route == "new" { fleet.route = nil; newAgent = NewAgentSeed(folderId: folder == 0 ? nil : folder) } }

@@ -45,7 +45,7 @@ export type Event =
   | { type: 'audio'; url: string; text: string; seq: number } // url '' means: speak `text` on the device
   | { type: 'card'; card: Card }
   | { type: 'ask'; proposal: Proposal }
-  | { type: 'done'; text: string; usd: number; end: boolean; did: string[]; undo?: number; brain: 'claude' | 'offline' | 'instant'; ignored?: boolean } // ignored: a follow-up that wasn't for her, so nothing came before it
+  | { type: 'done'; text: string; usd: number; end: boolean; did: string[]; undo?: number; brain: 'claude' | 'offline' | 'instant'; ignored?: boolean; screen?: string } // ignored: a follow-up that wasn't for her, so nothing came before it; screen: the device goes there ("flow", "agent/checkout")
   | { type: 'error'; message: string }
 export type Emit = (e: Event) => void
 
@@ -91,7 +91,7 @@ export function tools(h: Hooks, emit: Emit): Tool[] {
     },
     {
       name: 'do',
-      description: `Change something. start, reply and pause act on an agent at once, and so does kill on a helper of your own; kill on any other agent, key, and a reply that picks from an agent's menu wait for ${OWNER}'s OK (the result says "waiting"). start makes a helper; with_will true makes an agent ${OWNER} works with themself; idea, idea_edit, remember (list = ${OWNER}: them, their day, their tastes; Company: their company, products, people; Preferences: how you should behave; Projects: the codebases and agents; Notes: the rest), forget (text to drop from memory), role, routine and mac actions happen at once. Say which happened in half a sentence; never ask permission in words.`,
+      description: `Change something. start, reply and pause act on an agent at once, and so does kill on a helper of your own; kill on any other agent, key, and a reply that picks from an agent's menu wait for ${OWNER}'s OK (the result says "waiting"). start makes a helper; with_will true makes an agent ${OWNER} works with themself; idea, idea_edit, remember (list = ${OWNER}: them, their day, their tastes; Company: their company, products, people; Preferences: how you should behave; Projects: the codebases and agents; Notes: the rest), forget (text to drop from memory), role, routine, screen and mac actions happen at once. screen puts one of Fleet's own screens in front of ${OWNER} ("open Flow", "show me the paywall agent"): flow walks them through the agents waiting on them, one after another, and agent needs the agent's name, which you can work out from what each one is doing. Fleet's screens are not Mac apps, so never open_app for them. Say which happened in half a sentence; never ask permission in words.`,
       inputSchema: ACTION_SCHEMA as any,
       run: async (input: unknown) => JSON.stringify(await h.act(input as JarvisAction).catch(e => ({ ran: false, error: (e as Error).message }))),
     },

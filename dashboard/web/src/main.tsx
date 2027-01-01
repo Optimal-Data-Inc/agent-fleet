@@ -20,7 +20,7 @@ import { RoleView, ShareView, TeamPane } from './team.tsx'
 import { FullTerminal, SHELL } from './terminal.tsx'
 import './styles.css'
 
-// #/ · #/folder/ID · #/agent/NAME (what pushes open) · #/paused · #/ideas[/LIST] · #/idea/ID · #/checklists · #/team[/NAME] · #/history[/TOOL/ID] · #/docs/VIEW[/PATH] · #/more · #/tools · #/settings[/memory]
+// #/ · #/flow (turns Flow on) · #/folder/ID · #/agent/NAME (what pushes open) · #/paused · #/ideas[/LIST] · #/idea/ID · #/checklists · #/team[/NAME] · #/history[/TOOL/ID] · #/docs/VIEW[/PATH] · #/more · #/tools · #/settings[/memory]
 type View = 'all' | 'folder' | 'agent' | 'paused' | 'ideas' | 'idea' | 'history' | 'more' | 'opti' | 'settings' | 'prioritized' | 'everything' | 'checklists' | 'team' | 'docs' | 'tools'
 const parseRoute = () => {
   const [, view = '', a = '', b = ''] = location.hash.split('/')
@@ -30,6 +30,7 @@ const parseRoute = () => {
 }
 const go = (hash: string) => (location.hash = hash)
 const enc = encodeURIComponent
+const FLOW_ON = 'Flow is on: each agent that needs you or is done opens on its own.'
 
 type Modal =
   | { kind: 'custom'; initial?: Partial<StartFields>; title?: string; ideaId?: number }
@@ -152,7 +153,12 @@ function App() {
   const [skipped, setSkipped] = useState(new Set<string>())
   const queue = flow ? flowQueue(all, skipped) : []
   const inFlow = (name: string) => queue.some(a => a.name === name)
-  const toggleFlow = () => { setFlow(!flow); setSkipped(new Set()); setToast(flow ? 'Flow is off.' : 'Flow is on: each agent that needs you or is done opens on its own.') }
+  useEffect(() => {
+    if (location.hash !== '#/flow') return
+    setFlow(true); setSkipped(new Set()); setToast(FLOW_ON)
+    location.replace('#/') // so going back doesn't turn it on again
+  }, [route])
+  const toggleFlow = () => { setFlow(!flow); setSkipped(new Set()); setToast(flow ? 'Flow is off.' : FLOW_ON) }
   useEffect(() => {
     if (queue.length && !(route.view === 'agent' && inFlow(route.a))) go(`#/agent/${enc(queue[0].name)}`)
   }, [queue, route])

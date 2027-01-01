@@ -38,7 +38,7 @@ LATER
 DASHBOARD
   fleet dash             open the dashboard in your browser
   fleet dash app         open it in Safari to add to your Dock as a Mac app
-  fleet mac …            what Opti can do on this Mac: music, calendar, reminders, draft, apps, open, window, screen
+  fleet mac …            what Opti can do on this Mac: music, calendar, reminders, draft, apps, open, show, window, screen
   fleet ask TEXT         ask Opti (the dashboard's assistant) from any terminal or script
   fleet dash siri [FILE] make the "Hey Siri, Opti" shortcut for your iPhone (default ~/Desktop/Opti.shortcut)
   fleet dash share [FILE] make the "Save to Fleet" share-sheet shortcut: share a reel or link from any app; it lands in Shared, broken down
@@ -1239,6 +1239,7 @@ def mac(args):
     d = sub.add_parser('draft'); d.add_argument('--to', default=''); d.add_argument('--subject', default=''); d.add_argument('--body', default='')
     sub.add_parser('apps')
     o = sub.add_parser('open'); o.add_argument('app')
+    sh = sub.add_parser('show'); sh.add_argument('path')
     w = sub.add_parser('window'); w.add_argument('where', choices=['left', 'right', 'full', 'center']); w.add_argument('app', nargs='?', default='')
     sub.add_parser('screen')
     sub.add_parser('setup')
@@ -1305,6 +1306,10 @@ def mac(args):
     if a.cmd == 'open':
         r = subprocess.run(['open', '-a', a.app], capture_output=True, text=True)
         return print(f'Opened {a.app}.' if not r.returncode else f"Couldn't find an app called {a.app}.")
+    if a.cmd == 'show':  # one of Fleet's screens, as its fleet:// link without the scheme: flow, agent/NAME
+        # by path, not by scheme: Xcode's build of the app claims fleet:// too
+        r = subprocess.run(['open', '-a', FLEET_APP, f'fleet://{a.path}'] if native_app() else ['open', f'http://127.0.0.1:{config()["port"]}/#/{a.path}'], capture_output=True, text=True)
+        return print('Opened.') if not r.returncode else sys.exit("Couldn't open Fleet.")
     if a.cmd == 'window':
         target = f'process "{a.app}"' if a.app else 'first process whose frontmost is true'
         box = {'left': '{0, 25}, {w / 2, h - 25}', 'right': '{w / 2, 25}, {w / 2, h - 25}', 'full': '{0, 25}, {w, h - 25}', 'center': '{w / 6, 60}, {w * 2 / 3, h - 120}'}[a.where]
@@ -1364,6 +1369,18 @@ def mac_app(action):
 
 
 FLEET_APP = f'{HOME}/Applications/Fleet.app'
+
+
+def native_app():
+    """Whether that app takes fleet:// links. A web page added to the Dock has the same name and doesn't."""
+    import plistlib
+    try:
+        with open(f'{FLEET_APP}/Contents/Info.plist', 'rb') as f:
+            return any('fleet' in t.get('CFBundleURLSchemes', []) for t in plistlib.load(f).get('CFBundleURLTypes', []))
+    except (OSError, ValueError):
+        return False
+
+
 APP_BUILD = f'{HOME}/Library/Caches/fleet-app-build'  # outside ~/Desktop: macOS gates file reads there per app
 
 

@@ -249,10 +249,12 @@ final class Shell: NSObject, NSApplicationDelegate {
             }
         }.resume()
     }
-    /// The Dock app (Safari "Add to Dock") if there is one, else the default browser.
+    /// The native app by its own links, or the Dock app (Safari "Add to Dock") in its place, else the default browser.
     func openFleet(_ hash: String) {
         let dock = ["\(home.path)/Applications/Fleet.app", "/Applications/Fleet.app"].first { FileManager.default.fileExists(atPath: $0) }
-        let url = (dock != nil ? fleetURL! : base!).absoluteString + hash // the Dock app is signed in on the tailnet name; a plain browser on 127.0.0.1
+        let types = dock.flatMap { NSDictionary(contentsOfFile: "\($0)/Contents/Info.plist")?["CFBundleURLTypes"] as? [[String: Any]] } ?? []
+        let native = types.contains { ($0["CFBundleURLSchemes"] as? [String])?.contains("fleet") == true }
+        let url = native ? fleetLink(hash) : (dock != nil ? fleetURL! : base!).absoluteString + hash // the Dock app is signed in on the tailnet name; a plain browser on 127.0.0.1
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         p.arguments = dock.map { ["-a", $0, url] } ?? [url]

@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 
 process.env.FLEET_DIR = mkdtempSync(join(tmpdir(), 'fleet-jarvis-'))
 writeFileSync(join(process.env.FLEET_DIR, 'config.json'), JSON.stringify({ port: 1, key: 'k', owner: 'Will' }))
-const { isGoodbye, instant, findAgent, summary, remember, memory, forget, readMemory, setMemory, SECTIONS, approvalWord, threadFor, newThread, addMessage, threads, messages, propose, pendingProposals, settleProposal, summarize, wantsRanking, needsApproval, needsTap, macArgv, instantMac, history, addTurns, setMusicPaused, thread, deleteThread } = await import('../server/opti-local.ts')
+const { isGoodbye, instant, findAgent, summary, remember, memory, forget, readMemory, setMemory, SECTIONS, approvalWord, threadFor, newThread, addMessage, threads, messages, propose, pendingProposals, settleProposal, summarize, wantsRanking, needsApproval, needsTap, macArgv, instantMac, instantScreen, screenPath, history, addTurns, setMusicPaused, thread, deleteThread } = await import('../server/opti-local.ts')
 
 const agent = (name: string, extra: object = {}) => ({
   name, controllable: true, tool: 'claude', pid: 1, cwd: '', task: '', age_s: 1, session_id: '', status: 'working', status_since: 0,
@@ -46,6 +46,38 @@ describe('instant commands', () => {
     expect(instant('pause the UI agents', agents)).toBeNull()
   })
   it('summary when quiet', () => expect(summary([])).toBe('Nothing needs you right now.'))
+})
+
+describe("Fleet's own screens", () => {
+  const app = (name: string) => ['spotify', 'safari', 'header', 'notes'].includes(name)
+  const opens = (said: string, list = agents) => { const r = instantScreen(said, list, app); return r && (r.actions[0] ? screenPath(r.actions[0], list) : r.say) }
+  it('open by name', () => {
+    for (const said of ['open flow', 'Open Flow.', 'show flow', 'show me flow', 'start flow', 'open the flow screen', 'please open flow']) expect(opens(said), said).toBe('flow')
+    expect([opens('open ideas'), opens('show me my ideas'), opens('open team'), opens('open docs'), opens('open opti'), opens('open fleet settings')]).toEqual(['ideas', 'ideas', 'team', 'docs', 'opti/chat', 'settings'])
+    expect(instantScreen('open flow', agents, app)!.say).toBe('Opening Flow.')
+  })
+  it('an agent by its name or a word in it', () => {
+    for (const said of ['show me checkout', 'open checkout', 'show me the checkout agent', 'open importer checkout']) expect(opens(said), said).toBe('agent/importer-checkout')
+    expect(opens('show me ui')).toMatch(/More than one agent matches ui/)
+  })
+  it('a screen, then an exact agent, then an app, then part of an agent', () => {
+    const list = [agent('flow'), agent('safari'), agent('ui-header')]
+    expect(opens('open flow', list)).toBe('flow')
+    expect(opens('open the flow agent', list)).toBe('agent/flow')
+    expect(opens('open safari', list)).toBe('agent/safari')
+    expect(opens('open header', list)).toBeNull() // the app; instantMac opens it
+    expect(opens('show me header', list)).toBe('agent/ui-header') // an app isn't shown
+  })
+  it('anything else is left to the app matcher or to her', () => {
+    for (const said of ['open spotify', 'open safari', 'open settings', 'open xcode', 'start checkout', 'show me the build', "show me what's on today", 'show me ideas for dinner', 'show me the paywall agent', 'open the door']) expect(opens(said, [...agents, agent('ui')]), said).toBeNull()
+  })
+  it('names an agent she can’t find, and only real screens', () => {
+    const to = (screen: string, name = '') => screenPath({ type: 'screen', screen, agent: name } as any, agents)
+    expect(to('agent', 'checkout')).toBe('agent/importer-checkout')
+    expect(() => to('agent', 'paywall')).toThrow("I don't see an agent called paywall")
+    expect(() => to('agent', 'ui')).toThrow('More than one')
+    expect(() => to('../etc')).toThrow('no screen called')
+  })
 })
 
 describe('conversations and approvals', () => {

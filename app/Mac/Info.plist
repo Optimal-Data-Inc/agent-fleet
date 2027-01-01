@@ -3,4 +3,6 @@
 <plist version="1.0"><dict>
   <!-- the dashboard server answers on http://127.0.0.1 -->
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+  <!-- fleet:// links: Opti and `fleet mac show` open a screen with one (Landing in Root.swift) -->
+  <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>org.optimaldata.fleet</string><key>CFBundleURLSchemes</key><array><string>fleet</string></array></dict></array>
 </dict></plist>

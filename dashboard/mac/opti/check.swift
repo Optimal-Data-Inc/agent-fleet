@@ -23,6 +23,11 @@ import Foundation
         precondition(sendNow("go ahead and pause it") == nil, "only at the end")
         precondition(sendNow("what is running") == nil, "plain text does not send early")
 
+        precondition(fleetLink("#/") == "fleet://agents")
+        precondition(fleetLink("#/agent/ui%20cards") == "fleet://agent/ui%20cards", "the name stays escaped")
+        precondition(fleetLink("#/opti/thread/12") == "fleet://opti/thread/12")
+        precondition(fleetLink("#/opti") == "fleet://opti/chat", "a notification must not start the app listening")
+
         // the same cases as app/Tests/FleetTests.swift and dashboard/test/opti.test.ts
         let hers = "Three agents are running. The shopping one needs you. I’m on it."
         func count(_ heard: String) -> Int { notHers(heard, over: hers).count }

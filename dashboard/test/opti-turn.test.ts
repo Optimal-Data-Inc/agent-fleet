@@ -1,14 +1,16 @@
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Event } from '../server/opti.ts'
 
-// a throwaway Fleet home; `fleet` is a no-op and nothing else is on PATH, so a turn can't reach the Mac, tmux or `claude -p`
+// a throwaway Fleet home; `fleet` only notes what it was asked and nothing else is on PATH, so a turn can't reach the Mac, tmux or `claude -p`
 process.env.FLEET_DIR = mkdtempSync(join(tmpdir(), 'fleet-opti-turn-'))
 writeFileSync(join(process.env.FLEET_DIR, 'config.json'), JSON.stringify({ port: 1, key: 'k', owner: 'Will' }))
-process.env.FLEET_BIN = '/usr/bin/true'
+process.env.FLEET_BIN = join(process.env.FLEET_DIR, 'fleet')
+const ranFile = join(process.env.FLEET_DIR, 'ran')
+writeFileSync(process.env.FLEET_BIN, `#!/bin/sh\necho "$*" >> '${ranFile}'\n`, { mode: 0o755 })
 process.env.PATH = mkdtempSync(join(tmpdir(), 'fleet-empty-path-'))
 const { runOpti, runCollected, runRoutine, optiDeps, server, working } = await import('../server/index.ts')
 const { db, saveConfig } = await import('../server/store.ts')
@@ -44,7 +46,7 @@ describe('runOpti', () => {
     let context = ''
     optiDeps.brain = async o => { context = o.context; return { text: '', usd: 0 } }
     const ctx = async (device: string) => { await runOpti('how is it going?', { threadId: L.newThread().id, device }, () => {}, new AbortController().signal); return context }
-    expect(await ctx('phone')).toMatch(/\nWill is on their phone, away from the Mac: keep it short, nothing about their screen or windows\.$/)
+    expect(await ctx('phone')).toMatch(/\nWill is on their phone, away from the Mac: keep it short, nothing about their Mac's screen or windows\.$/)
     expect(await ctx('routine')).toMatch(/\nNobody is listening: this is a scheduled routine .* Cards are not kept, so put everything in words\.$/)
     expect(await ctx('web')).toMatch(/\nTime: [^\n]+$/)
   })
@@ -76,6 +78,40 @@ describe('runOpti', () => {
     const r = await runCollected('how is the importer doing?', { threadId: L.newThread().id })
     expect(r).toMatchObject({ say: 'All quiet. Nothing needs you.', mode: 'claude', end: false })
     expect(synth).not.toHaveBeenCalled()
+  })
+})
+
+describe("opening one of Fleet's screens", () => {
+  const on = async (device: string | undefined, said: string, extra = {}) => {
+    writeFileSync(ranFile, '')
+    const events: Event[] = []
+    await runOpti(said, { threadId: L.newThread().id, device, ...extra }, e => events.push(e), new AbortController().signal)
+    return { done: events.at(-1) as Extract<Event, { type: 'done' }>, ran: readFileSync(ranFile, 'utf8').split('\n').filter(l => l.startsWith('mac ')).join(), asked: events.some(e => e.type === 'ask') } // mac only: the agent poll runs it too
+  }
+  it('the Mac opens it; a phone or a browser is told where to go', async () => {
+    const mac = await on('mac', 'open flow')
+    expect(mac).toMatchObject({ ran: 'mac show flow', done: { text: 'Opening Flow.', did: ['opened flow'], brain: 'instant' } })
+    expect(mac.done).not.toHaveProperty('screen')
+    for (const device of ['phone', 'web']) expect(await on(device, 'open flow'), device).toMatchObject({ ran: '', done: { text: 'Opening Flow.', screen: 'flow' } })
+  })
+  it('with no screen to show it on, it says so', async () => {
+    const { done, ran } = await on(undefined, 'open flow')
+    expect([done.text, ran, done.screen]).toEqual(["There's no screen here to show it on", '', undefined])
+  })
+  it('her own action runs at once, and an unknown agent comes back as words', async () => {
+    let refused = ''
+    optiDeps.brain = async o => {
+      await o.hooks.act({ type: 'screen', screen: 'agent', agent: 'paywall' } as any).catch(e => { refused = e.message })
+      expect(await o.hooks.act({ type: 'screen', screen: 'team' } as any)).toEqual({ ran: true, result: 'opened team' })
+      return { text: '', usd: 0 }
+    }
+    expect(await on('phone', 'put the team up')).toMatchObject({ asked: false, done: { screen: 'team' } })
+    expect(refused).toBe("I don't see an agent called paywall")
+    expect((await on('mac', 'put the team up')).ran).toBe('mac show team')
+  })
+  it('a follow-up is hers to judge first', async () => {
+    optiDeps.brain = async () => ({ text: '', usd: 0 })
+    expect(await on('mac', 'open flow', { voice: true, followup: true })).toMatchObject({ ran: '', done: { ignored: true } })
   })
 })
 

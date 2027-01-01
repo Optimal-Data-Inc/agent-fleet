@@ -17,6 +17,8 @@ struct FleetApp: App {
             } else {
                 RootView().environment(fleet)
             }
+            #elseif os(macOS)
+            RootView().environment(fleet).handlesExternalEvents(preferring: ["*"], allowing: ["*"]) // a fleet:// link goes to the open window, not a new one
             #else
             RootView().environment(fleet)
             #endif

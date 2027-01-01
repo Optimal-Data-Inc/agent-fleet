@@ -309,6 +309,24 @@ final class Stub: URLProtocol {
     #expect(FlowView.pick(waiting: [], skipped: [], current: "a").0 == nil)                 // nobody needs you
 }
 
+@Test func linksLandOnTheirScreen() throws {
+    func to(_ s: String) -> Landing? { URL(string: s).flatMap(Landing.init) }
+    #expect(to("fleet://agent/ui%20cards") == .agent("ui cards"))
+    #expect(to("fleet://flow") == .flow)
+    #expect(to("fleet://opti") == .tab(.opti, then: "opti"))  // the widget: starts listening
+    #expect(to("fleet://opti/chat") == .tab(.opti))           // she is already listening
+    #expect(to("fleet://opti/thread/12") == .thread(12))
+    #expect(to("fleet://note") == .tab(.ideas, then: "note"))
+    #expect(to("fleet://new") == .tab(.agents, then: "new"))
+    #expect(to("fleet://ideas") == .tab(.ideas))
+    #expect(to("fleet://team") == .tab(.team))
+    #expect(to("fleet://team/clerk") == .tab(.team, then: "team/clerk"))
+    #expect(to("fleet://team/shared/4") == .tab(.team, then: "team/shared/4"))
+    for page in ["docs", "checklists", "history", "reports", "testers", "tools", "settings"] { #expect(to("fleet://\(page)") == .tab(.more, then: page)) }
+    #expect(to("fleet://agents") == .tab(.agents) && to("fleet://nope") == .tab(.agents))
+    #expect(to("https://mac.ts.net/#/flow") == nil)
+}
+
 @Test func flowTakesQuestionsFirstThenDoneAgents() throws {
     let base = try #require(try JSONSerialization.jsonObject(with: fixture("agents.json")) as? [[String: Any]])[0]
     let rows: [(String, String, Any)] = [("finished", "done", 1), ("busy", "working", 1), ("exited", "done", NSNull()), ("asks", "needs_you", 1), ("broke", "crashed", NSNull())]
@@ -318,6 +336,8 @@ final class Stub: URLProtocol {
         return try FleetClient.decoder.decode(Agent.self, from: JSONSerialization.data(withJSONObject: raw))
     }
     #expect(FlowView.waiting(agents) == ["asks", "broke", "finished"])
+    #expect(FlowView.round(saved: "busy\ngone", agents) == ["busy"])                      // the last round, without the ones that ended
+    #expect(FlowView.round(saved: "gone", agents) == ["asks", "broke", "finished"])        // none left: everyone waiting
 }
 
 @Test func allProjectsKeepsEachNoteInItsOwn() {

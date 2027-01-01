@@ -12,7 +12,7 @@ export type Card = {
   chart?: 'line' | 'bar'; labels?: string[]; series?: { name: string; values: number[] }[]; unit?: string // chart
 }
 export type Proposal = { id: number; summary: string; state: 'pending' | 'approved' | 'declined'; result?: string | null }
-export type DoneEvent = { type: 'done'; text: string; usd: number; end: boolean; did: string[]; undo?: number; brain: 'claude' | 'offline' | 'instant'; ignored?: boolean }
+export type DoneEvent = { type: 'done'; text: string; usd: number; end: boolean; did: string[]; undo?: number; brain: 'claude' | 'offline' | 'instant'; ignored?: boolean; screen?: string }
 export type Event =
   | { type: 'start'; thread_id: number; message_id: number }
   | { type: 'text'; text: string }

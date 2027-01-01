@@ -2,8 +2,9 @@
 // memory ("remember …"), conversations (threads, each with its own Claude session), and proposals: things Opti
 // wants to do to your agents, which wait for your OK.
 import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { JarvisAction, JarvisReply, MacAction } from './ai.ts'
+import { SCREENS, type JarvisAction, type JarvisReply, type MacAction } from './ai.ts'
 import type { Agent } from './state.ts'
 import { db, FLEET_DIR, OWNER } from './store.ts'
 
@@ -258,6 +259,41 @@ export function findAgent(agents: Agent[], said: string): Agent | null | 'ambigu
   if (exact) return exact
   const partial = live.filter(a => squash(a.name).includes(want) || want.includes(squash(a.name)))
   return partial.length === 1 ? partial[0] : partial.length > 1 ? 'ambiguous' : null
+}
+
+/** The screen an action names, as the path its fleet:// link and the web page's hash share. */
+export function screenPath(a: JarvisAction, agents: Agent[]): string {
+  if (a.screen === 'opti') return 'opti/chat' // plain fleet://opti also starts listening, and she already is
+  if (a.screen !== 'agent') { if (!SCREENS.includes(a.screen ?? '')) throw new Error(`Fleet has no screen called ${a.screen}`); return a.screen! }
+  const x = findAgent(agents, a.agent)
+  if (x === 'ambiguous') throw new Error(`More than one agent matches ${a.agent}. Which one?`)
+  if (!x) throw new Error(`I don't see an agent called ${a.agent}`)
+  return `agent/${encodeURIComponent(x.name)}`
+}
+
+const APP_DIRS = ['/Applications', '/System/Applications', '/System/Applications/Utilities', '/System/Library/CoreServices', join(homedir(), 'Applications')]
+const isApp = (name: string) => APP_DIRS.some(d => existsSync(join(d, `${name}.app`)))
+
+/** "open flow", "show me checkout": one of Fleet's own screens. When a name could be several things: a screen, then an agent called
+ *  exactly that, then an app on this Mac (null here: instantMac opens it), then an agent with that word in its name. */
+export function instantScreen(said: string, agents: Agent[], app = isApp): JarvisReply | null {
+  const m = said.trim().toLowerCase().replace(/[.!?]+$/, '').match(/^(?:please )?(open|show(?: me)?|start) (?:(?:the|my) )?(.{2,60}?)( agent| screen| tab)?$/)
+  if (!m) return null
+  const [, verb, name, kind = ''] = m, screen = name.replace(/^fleet(?:'s)? /, '')
+  const open = (to: Partial<JarvisAction>, label: string) => ({ say: `Opening ${label}.`, actions: [action({ type: 'screen', ...to })] })
+  // plain "settings" may mean the Mac's
+  if (kind !== ' agent' && SCREENS.includes(screen) && (verb !== 'start' || screen === 'flow') && (screen !== 'settings' || screen !== name)) return open({ screen }, screen[0].toUpperCase() + screen.slice(1))
+  if (verb === 'start' || kind === ' screen' || kind === ' tab') return null
+  const want = squash(name), live = agents.filter(a => a.controllable)
+  if (!want) return null
+  if (!live.some(a => squash(a.name) === want)) {
+    if (verb === 'open' && !kind && app(name)) return null
+    // findAgent also takes an agent whose name is inside the words, so "show me the build" would open one called "ui"
+    if (!live.some(a => a.name.toLowerCase().split(/[^a-z0-9]+/).some((_, i, parts) => parts.slice(i).join('').startsWith(want)))) return null
+  }
+  const a = findAgent(agents, name)
+  if (a === 'ambiguous') return { say: `More than one agent matches ${name}. Which one?`, actions: [] }
+  return a && open({ screen: 'agent', agent: a.name }, a.name)
 }
 
 export function summary(agents: Agent[]): string {

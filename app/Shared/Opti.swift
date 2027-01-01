@@ -15,7 +15,7 @@ struct OptiThread: Codable, Hashable, Identifiable { let id: Int; let title: Str
 struct OptiEvent: Decodable {
     let type: String
     let threadId: Int?; let text: String?; let label: String?; let url: String?; let card: OptiCard?; let proposal: OptiProposal?
-    let end: Bool?; let did: [String]?; let undo: Double?; let brain: String?; let message: String?
+    let end: Bool?; let did: [String]?; let undo: Double?; let brain: String?; let message: String?; let screen: String?
 }
 
 struct OptiLine: Identifiable {
@@ -50,6 +50,7 @@ final class OptiModel: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDeleg
 
     @ObservationIgnored var client: FleetClient?
     @ObservationIgnored var onChanged: () -> Void = {}
+    @ObservationIgnored var onScreen: (String) -> Void = { _ in } // she opens one of the app's screens
     @ObservationIgnored private var turn: Task<Void, Never>?
     @ObservationIgnored private var ended = false
     @ObservationIgnored private var reached = false  // the server has this turn: before that, cancelling it would lose your words
@@ -178,6 +179,7 @@ final class OptiModel: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDeleg
             patchLast { if let t = e.text, !t.isEmpty { $0.text = t }; $0.did = e.did ?? []; $0.undo = e.undo }
             ended = e.end ?? false; answered = true
             if !(e.did ?? []).isEmpty { onChanged() }
+            if let s = e.screen { onScreen(s) }
         case "error": work = nil; answered = true; patchLast { $0.text = "\($0.text) (\(e.message ?? "error"))".trimmingCharacters(in: .whitespaces) }
         default: break
         }
@@ -549,6 +551,7 @@ struct OptiSection: View {
         .task {
             model.client = fleet.client
             model.onChanged = { Task { await fleet.refresh() } }
+            model.onScreen = { fleet.goTo = $0 }
             if fleet.openThread != nil { await openAsked() } else { await model.resume() }
             threads = try? await fleet.client?.get("/api/opti/threads")
         }

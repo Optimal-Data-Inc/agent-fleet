@@ -43,14 +43,12 @@ struct RootView: View {
         }
         .tint(.fleetGreen)
         .sheet(isPresented: $palette) { Palette { section = $0 } }
+        .sheet(isPresented: $fleet.flow) { FlowView() } // here, not on the agents list: it opens over any tab and over an open agent
         // ⌘K anywhere; on iPhone the magnifier above the agents list
         .background { Button("Search") { palette = true }.keyboardShortcut("k").hidden() }
-        // a tap on a widget: fleet://agent/NAME opens that agent, anything else the agents list
-        // and fleet://opti, fleet://new, fleet://note, fleet://ideas from the Shortcuts and To-dos widgets
-        .onOpenURL { url in
-            guard url.scheme == "fleet" else { return }
-            if url.host() == "agent", let name = url.pathComponents.dropFirst().first { section = .agents; fleet.openAgent = name } else { go(url.host() ?? "agents") }
-        }
+        // a tap on a widget, Opti on this Mac, or a click on one of its notifications
+        .onOpenURL { if let to = Landing($0) { go(to) } }
+        .onChange(of: fleet.goTo) { if let s = fleet.goTo { fleet.goTo = nil; if let to = URL(string: "fleet://\(s)").flatMap(Landing.init) { go(to) } } }
         #if os(iOS)
         // keep the widgets and the watch honest while the app is in use; away from it, pushes do (Push.swift)
         .onChange(of: fleet.needsYou) { WidgetCenter.shared.reloadAllTimelines(); WatchBridge.shared.push(fleet.agents) }
@@ -77,21 +75,25 @@ struct RootView: View {
         .alert("Fleet", isPresented: Binding(get: { fleet.toast != nil }, set: { if !$0 { fleet.toast = nil } })) { Button("OK") {} } message: { Text(fleet.toast ?? "") }
     }
 
-    /// Where a widget or a button asked to land.
-    private func go(_ route: String) {
-        switch route {
-        case "opti": section = .opti; fleet.route = route
-        case "note": section = .ideas; fleet.route = route
-        case "new": section = .agents; fleet.route = route
-        case "ideas": section = .ideas
-        default: section = .agents
+    /// Where a link, a widget or a button asked to land. Search or Flow on top of it would hide it.
+    private func go(_ to: Landing) {
+        palette = false; fleet.flow = to == .flow
+        switch to {
+        case .agent(let name): fleet.openAgent = name
+        case .thread(let id): fleet.openThread = id
+        case .flow: fleet.route = "flow"
+        case .tab(let tab, let then):
+            section = tab; fleet.route = then
+            #if os(iOS)
+            if tab == .agents { selection = nil } // the list, not the agent still open on top of it
+            #endif
         }
     }
     /// A Control Center button leaves its route here before the app comes forward (OpenFleetIntent).
     private func takeRoute() {
         guard let r = UserDefaults.standard.string(forKey: "fleet.route") else { return }
         UserDefaults.standard.removeObject(forKey: "fleet.route")
-        go(r)
+        if let to = URL(string: "fleet://\(r)").flatMap(Landing.init) { go(to) }
     }
 
     private var agents: some View {
@@ -138,10 +140,11 @@ struct Checklists: View {
 /// Everything that isn't a daily tab.
 struct MoreSection: View {
     @State private var terminal = false
+    @State private var path = NavigationPath()
     @Environment(Fleet.self) private var fleet
     @Environment(\.openURL) private var openURL
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 // by value, like the links inside these pages: a view link here put the page back on top of whatever
                 // value link it then pushed (tap a tester run, see the Testers list again, Back to reach the run)
@@ -164,6 +167,7 @@ struct MoreSection: View {
             }
             .navigationTitle("More")
             .navigationDestination(for: MorePage.self) { $0.page }
+            .onChange(of: fleet.route, initial: true) { if let page = fleet.route.flatMap(MorePage.init) { fleet.route = nil; path = NavigationPath([page]) } }
             #if os(iOS)
             .fullScreenCover(isPresented: $terminal) { FullTerminal(name: "terminal") }
             #else
@@ -173,8 +177,29 @@ struct MoreSection: View {
     }
 }
 
-enum MorePage: Hashable {
-    case checklists, docs, map, history, reports, testers, tools, opti, settings
+/// Where a fleet:// link lands. `then` is left in Fleet.route for that tab's screen to act on.
+enum Landing: Equatable {
+    case agent(String), thread(Int), flow, tab(AppSection, then: String? = nil)
+
+    init?(_ url: URL) {
+        guard url.scheme == "fleet" else { return nil }
+        let host = url.host() ?? "", rest = Array(url.pathComponents.dropFirst())
+        switch (host, rest.first) {
+        case ("agent", let name?): self = .agent(name)
+        case ("flow", _): self = .flow
+        case ("opti", "thread"?): self = rest.dropFirst().first.flatMap { Int($0) }.map { .thread($0) } ?? .tab(.opti)
+        case ("opti", nil): self = .tab(.opti, then: "opti") // starts listening; opti/chat only opens the tab
+        case ("note", _): self = .tab(.ideas, then: "note")
+        case ("new", _): self = .tab(.agents, then: "new")
+        case ("team", _?): self = .tab(.team, then: ([host] + rest).joined(separator: "/"))
+        default: self = MorePage(rawValue: host) != nil ? .tab(.more, then: host) : .tab(AppSection(rawValue: host) ?? .agents)
+        }
+    }
+}
+
+/// The raw values are also their fleet:// links.
+enum MorePage: String {
+    case checklists, docs, map, history, reports, testers, tools, opti = "memory", settings
     @ViewBuilder var page: some View {
         switch self {
         case .checklists: Checklists()

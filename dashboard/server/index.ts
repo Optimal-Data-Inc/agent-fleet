@@ -286,8 +286,8 @@ async function asking(a: JarvisAction): Promise<string | null> {
 }
 const tapOnly = async (a: JarvisAction) => L.needsTap(a, await asking(a))
 
-/** Carry out one action. Anything Claude wants to do to an agent only gets here after you approve it. */
-async function doAction(a: JarvisAction, turn = Date.now(), thread?: number): Promise<string> {
+/** Carry out one action. Anything Claude wants to do to an agent only gets here after you approve it. `goTo` puts a Fleet screen in front of whoever asked. */
+async function doAction(a: JarvisAction, turn = Date.now(), thread?: number, goTo?: (path: string) => Promise<void>): Promise<string> {
   const target = a.agent ? list().find(x => x.name === a.agent && x.controllable) : undefined
   if ((a.type === 'reply' || a.type === 'key' || a.type === 'pause' || a.type === 'kill') && !target) throw new Error(`no agent named ${a.agent}`)
   if (a.type === 'reply') await sendText(target!.name, a.text)
@@ -330,7 +330,7 @@ async function doAction(a: JarvisAction, turn = Date.now(), thread?: number): Pr
   if (a.type === 'routine') {
     if (!a.text.trim()) return R.remove(a.name) ? `removed “${a.name.trim().toLowerCase()}”` : `no routine called “${a.name}”`
     const n = a.name.trim().toLowerCase()
-    if (L.isGoodbye(n) || L.approvalWord(n) || L.wantsRanking(n) || L.instantMac(n) || L.instant(n, list())) throw new Error(`“${n}” is already a command`)
+    if (L.isGoodbye(n) || L.approvalWord(n) || L.wantsRanking(n) || L.instantScreen(n, list()) || L.instantMac(n) || L.instant(n, list())) throw new Error(`“${n}” is already a command`)
     const r = R.save(a.name, a.text, a.at === 'never' ? '' : a.at || undefined)
     return `saved “${r.name}”${r.at ? `, every day at ${r.at}` : ''}`
   }
@@ -347,6 +347,12 @@ async function doAction(a: JarvisAction, turn = Date.now(), thread?: number): Pr
     if (!q) throw new Error(`${r.title} has no open question ${a.role!.question}`)
     team.updateItem(q.id, { answer: a.role!.text.slice(0, 5000) })
     return `answered ${r.title}: “${q.text.slice(0, 60)}”`
+  }
+  if (a.type === 'screen') {
+    const path = L.screenPath(a, list())
+    if (!goTo) throw new Error("There's no screen here to show it on")
+    await goTo(path)
+    return `opened ${a.screen === 'agent' ? decodeURIComponent(path.slice('agent/'.length)) : a.screen}`
   }
   if (a.type === 'mac' && a.mac) return (await fleet(['mac', ...L.macArgv(a.mac)])).trim()
   return `${a.type}${a.agent ? ` ${a.agent}` : ''}${a.key ? ` ${a.key}` : ''}`
@@ -381,7 +387,7 @@ function resumeMusic(threadId: number) {
 
 // what the brain is told about where the turn came from
 const DEVICE: Record<string, string> = {
-  phone: `\n${OWNER} is on their phone, away from the Mac: keep it short, nothing about their screen or windows.`,
+  phone: `\n${OWNER} is on their phone, away from the Mac: keep it short, nothing about their Mac's screen or windows.`,
   routine: '\nNobody is listening: this is a scheduled routine and the reply is pushed as a message they read later. Cards are not kept, so put everything in words.',
 }
 
@@ -423,6 +429,13 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
   const proposals: O.Proposal[] = [] // cards this turn made, saved with the reply so they come back after a reload
   let acted = false // a tool ran something or made a card: past that, a failure never reruns the turn on the other brain
   const speaker = new Speaker(emit, signal, opts.speak === false ? { engine: 'device', voice: '', speed: 1 } : voiceNow(), optiDeps.synth)
+  // the Mac opens it here; a phone or browser goes there itself when the turn is done. Siri, `fleet ask` and routines have no screen
+  let screen = ''
+  const goTo = opts.device === 'mac' ? async (path: string) => { await fleet(['mac', 'show', path]) }
+    : opts.device === 'phone' || opts.device === 'web' ? async (path: string) => {
+      if (opts.device === 'web' && ['reports', 'testers'].includes(path)) throw new Error('That screen is only in the Fleet app')
+      screen = path
+    } : undefined
   let partial = ''
   const heard = () => opts.voice ? partial.trimEnd() : partial // without the newline that marks a tool's start
   const out: O.Emit = e => { if (!forHer) return; if (e.type === 'text') { partial += e.text; speaker.push(e.text) } emit(e) }
@@ -438,7 +451,7 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
     L.addMessage(t, 'bot', text, m)
     if (brain === 'instant' && text) L.addTurns(t.id, [{ role: 'user', content: said }, { role: 'assistant', content: text }]) // "save this as X" after an instant answer needs to see it
     if (extra.end) resumeMusic(t.id) // re-read inside: a first turn pauses music after its row was loaded
-    emit({ type: 'done', text, usd: extra.usd ?? 0, end: extra.end ?? false, did, undo: m.undo, brain })
+    emit({ type: 'done', text, usd: extra.usd ?? 0, end: extra.end ?? false, did, undo: m.undo, brain, ...(screen ? { screen } : {}) })
   }
   const show = (p: O.Proposal) => { proposals.push(p); emit({ type: 'ask', proposal: p }) }
   const say = (text: string, extra: { end?: boolean } = {}) => { if (!forHer) begin(); out({ type: 'text', text }); return finish(text, 'instant', extra) }
@@ -499,6 +512,13 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
     return say(`${r.summary}${top ? ` Next up: ${top}.` : ''}`)
   }
 
+  // "open flow", "show me checkout": Fleet's own screens, before an app of that name. A routine called that still wins
+  const shows = R.match(command) ? null : L.instantScreen(command, list())
+  if (shows) {
+    try { for (const a of shows.actions) did.push(await doAction(a, turn, t.id, goTo)) } catch (e) { return say((e as Error).message) }
+    return say(shows.say)
+  }
+
   // music, "what's playing", "what's on today", "open Spotify": straight to the Mac
   const mac = L.instantMac(command)
   if (mac) {
@@ -554,7 +574,7 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
         show(p)
         return { ran: false, proposal_id: p.id, card: p.summary, waiting: tap ? 'your tap on the card' : 'your OK' }
       }
-      const result = await doAction(a, turn, t.id)
+      const result = await doAction(a, turn, t.id, goTo)
       did.push(result)
       await poll()
       return { ran: true, result }

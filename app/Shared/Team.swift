@@ -56,6 +56,12 @@ struct TeamSection: View {
                 }
             }
         }
+        // a notification about a role or a shared post
+        .onChange(of: fleet.route, initial: true) {
+            guard let r = fleet.route, r.hasPrefix("team/") else { return }
+            fleet.route = nil
+            selection = r.hasPrefix("team/shared/") ? Int(r.dropFirst(12)).map { .share($0) } : .role(String(r.dropFirst(5)))
+        }
         .task {
             while !Task.isCancelled {
                 if let r: [Role] = try? await fleet.client?.get("/api/roles") { roles = r }

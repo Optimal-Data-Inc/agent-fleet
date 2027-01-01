@@ -74,7 +74,7 @@ working on, and any follow-up waiters it armed. `fleet kill` cleans up.
 | `fleet json` | The agent list as JSON (what the dashboard reads) |
 | `fleet dash` | Open the dashboard |
 | `fleet hooks install` / `uninstall` | Add or remove the Claude Code hooks that report status to the dashboard |
-| `fleet mac …` | Opti's Mac abilities: `music`, `calendar`, `event`, `reminders`, `remind`, `draft`, `apps`, `open`, `window`, `screen`, `app install` |
+| `fleet mac …` | Opti's Mac abilities: `music`, `calendar`, `event`, `reminders`, `remind`, `draft`, `apps`, `open`, `show` (a Fleet screen), `window`, `screen`, `app install` |
 | `fleet tts install` | A natural voice for Opti (Kokoro, runs on this Mac, ~350 MB in `~/.fleet/tts`) |
 | `fleet resume [NAME]` | Reattach (no name: the only session, or a list) |
 | `fleet peek NAME` | Print the last 40 lines of NAME's screen without attaching |

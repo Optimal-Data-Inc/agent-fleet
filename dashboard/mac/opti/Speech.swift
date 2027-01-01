@@ -24,6 +24,12 @@ func turnEnds(_ text: String, silenceMs: Int, _ s: PauseSettings) -> Bool {
 /// How long a conversation stays open with nobody talking. Once you have started, and in one you tapped for, it is two minutes: the turn rules above end your turn long before that.
 func openMs(woke: Bool, talking: Bool, _ s: PauseSettings) -> Int { woke && !talking ? s.followupMs : 120_000 }
 
+/// A web page hash ("#/agent/importer") as the native app's own link. Plain fleet://opti also starts its mic, and that one is for widgets.
+func fleetLink(_ hash: String) -> String {
+    let path = hash.drop { $0 == "#" || $0 == "/" }
+    return "fleet://" + (path.isEmpty ? "agents" : path == "opti" ? "opti/chat" : String(path))
+}
+
 /// "… go ahead" at the end means send now. Returns the text without it, or nil.
 func sendNow(_ text: String) -> String? {
     let drop = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)

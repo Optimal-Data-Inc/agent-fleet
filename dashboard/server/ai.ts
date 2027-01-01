@@ -15,6 +15,9 @@ export const AI_DIR = join(FLEET_DIR, 'ai')
 mkdirSync(AI_DIR, { recursive: true })
 export const aiModel = () => process.env.FLEET_AI_MODEL ?? config.ai_model ?? 'sonnet'
 
+/** Fleet's own screens Opti can open, by the name their fleet:// link and the web page's hash share. An agent's is agent/NAME. */
+export const SCREENS = ['flow', 'agents', 'ideas', 'opti', 'team', 'docs', 'checklists', 'history', 'reports', 'testers', 'tools', 'settings']
+
 type Schema = Record<string, unknown>
 // history: the conversation so far as text, for Codex or Cursor picking up a Claude conversation they can't resume
 // writeDir: where a Team role may write, for Fleet's tool bridge (Claude gets the same rule through `allow`)
@@ -197,19 +200,21 @@ Actions:
 - forget: drop lines from your memory containing text. remember takes list = ${OWNER}, Company, Preferences, Projects or Notes (the memory section).
 - role: the scheduled roles in Fleet's Team tab (fill "role": name, do, question, text). do = "answer" to answer one of its open questions (question = its id from "What's going on", text = the answer in the developer's words), "tell" to pass it a message for its next run (text), or "run" to run it now. These happen right away. The open questions are listed under Team below; for a role's brief, desk cards or deadline board, \`fleet read '/api/roles/NAME'\`. When the developer answers several questions at once, return one answer action per question.
 - routine: a phrase that stands for a whole request (fill name, text = the full request in the developer's words, at = "HH:MM" to run it every day). Empty text removes it. Happens right away.
+- screen: put one of Fleet's own screens in front of the developer (screen = ${SCREENS.join(', ')}, or "agent" with agent = its name). flow walks them through the agents waiting on them, one after another. Happens right away. Fleet's screens are not Mac apps: never open_app for these.
 - mac: do something on the Mac (fill "mac"): music_play, music_pause, music_next, music_previous, music_volume (value 0-100), music_search (value), open_app (app), window (app, where = left|right|full|center), event (title, when "YYYY-MM-DD HH:MM", minutes, calendar), remind (title, when optional, calendar = list name), draft (to, subject, body: an email draft saved in Mail, never sent). Mac actions happen right away, so say they're done. Write emails in the developer's voice: short, plain, friendly.
 Only propose actions when they'd clearly help or were asked for; for questions just answer. If an agent name is ambiguous or missing, ask instead of guessing.`
 
 export type MacAction = { command: string; title: string; when: string; minutes: string; calendar: string; to: string; subject: string; body: string; app: string; where: string; value: string }
 export type IdeaEdit = { id: number; text: string; notes: string; list: string; done: '' | 'done' | 'open' | 'delete'; priority: '' | 'none' | 'low' | 'medium' | 'high' }
 export type RoleAction = { name: string; do: 'answer' | 'tell' | 'run'; question: number; text: string }
-export type JarvisAction = { type: 'reply' | 'key' | 'pause' | 'kill' | 'start' | 'idea' | 'idea_edit' | 'remember' | 'forget' | 'mac' | 'role' | 'routine' | 'run'; agent: string; text: string; key: string; tool: string; model: string; effort: string; list: string; name: string; at?: string; with_will?: boolean; mac?: MacAction; edit?: IdeaEdit; role?: RoleAction }
+export type JarvisAction = { type: 'reply' | 'key' | 'pause' | 'kill' | 'start' | 'idea' | 'idea_edit' | 'remember' | 'forget' | 'mac' | 'role' | 'routine' | 'run' | 'screen'; agent: string; text: string; key: string; tool: string; model: string; effort: string; list: string; name: string; at?: string; with_will?: boolean; screen?: string; mac?: MacAction; edit?: IdeaEdit; role?: RoleAction }
 export type JarvisReply = { say: string; end?: boolean; actions: JarvisAction[] }
 
 /** One JarvisAction, as JSON schema: shared by the offline brain's structured output and Opti's `do` tool. */
 export const ACTION_SCHEMA = obj({
-  type: { type: 'string', enum: ['reply', 'key', 'pause', 'kill', 'start', 'idea', 'idea_edit', 'remember', 'forget', 'mac', 'role', 'routine'] }, agent: str, text: str, key: str, tool: str, model: str, effort: str, list: str, name: str, at: str,
+  type: { type: 'string', enum: ['reply', 'key', 'pause', 'kill', 'start', 'idea', 'idea_edit', 'remember', 'forget', 'mac', 'role', 'routine', 'screen'] }, agent: str, text: str, key: str, tool: str, model: str, effort: str, list: str, name: str, at: str,
   with_will: { type: 'boolean', description: `start only: true for an agent ${OWNER} works with themself, false or left out for a helper that does one job and reports back` },
+  screen: { type: 'string', enum: ['', ...SCREENS, 'agent'] },
   mac: obj({
     command: { type: 'string', enum: ['', 'music_play', 'music_pause', 'music_next', 'music_previous', 'music_volume', 'music_search', 'open_app', 'window', 'event', 'remind', 'draft'] },
     title: str, when: str, minutes: str, calendar: str, to: str, subject: str, body: str, app: str, where: str, value: str,
