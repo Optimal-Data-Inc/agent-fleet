@@ -160,9 +160,10 @@ export function SettingsPage({ section, usage, push, onBack, onError }: { sectio
           </div>
         </Section>
 
-        <Section title="Opti on Mac" hint={<>Hold ⌃⌥Space to talk, tap it or say “Hey Opti” for a conversation (<code>fleet mac app install</code>). She listens for the phrase on your Mac and sends nothing until she hears it; mute her from the menu bar. Pause: silence that ends your turn. Thinking: extra wait when you trail off on a word like “and” or “so”. Ceiling: send anyway after this long. Follow-up: after “Hey Opti” and after each answer, how long you have to start talking without saying it again; she answers only if it is for her.</>}>
+        <Section title="Opti on Mac" hint={<>Hold ⌃⌥Space to talk, tap it or say “Hey Opti” for a conversation (<code>fleet mac app install</code>). She listens for the phrase on your Mac and sends nothing until she hears it; mute her from the menu bar. Pause: silence that ends your turn. Thinking: extra wait when you trail off on a word like “and” or “so”. Ceiling: send anyway after this long. Follow-up: after “Hey Opti” and after each answer, how long you have to start talking without saying it again; she answers only if it is for her. Reading out loud, on any device: your message to an agent before you say “send”, and what each agent in Flow needs; off, they are only on screen and “read it” reads one.</>}>
           <div className="set-row">
             <label className="check"><input type="checkbox" checked={s.mac_wake} onChange={e => save({ mac_wake: e.target.checked })} />Listen for “Hey Opti”</label>
+            <label className="check"><input type="checkbox" checked={s.mac_read} onChange={e => save({ mac_read: e.target.checked })} />Read drafts and waiting agents out loud</label>
           </div>
           <div className="form-row">
             <label>Tap (ms)<input type="number" min={100} max={1000} step={50} key={s.mac_tap_ms} defaultValue={s.mac_tap_ms} onBlur={e => saveMs('mac_tap_ms', e.target.value, 100, 1000, 1)} /></label>

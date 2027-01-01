@@ -110,6 +110,18 @@ CREATE TABLE IF NOT EXISTS opti_turns (
 );
 CREATE INDEX IF NOT EXISTS opti_turns_thread ON opti_turns (thread_id, seq);
 
+-- Messages to agents said out loud, waiting for the send word (dashboard/server/opti-flow.ts)
+CREATE TABLE IF NOT EXISTS opti_drafts (
+  id INTEGER PRIMARY KEY,
+  thread_id INTEGER NOT NULL,
+  agent TEXT NOT NULL,
+  raw TEXT NOT NULL,                     -- JSON array: the words as heard, one entry per turn
+  text TEXT NOT NULL DEFAULT '',         -- the same, tidied; '' until that is done
+  state TEXT NOT NULL DEFAULT 'pending', -- pending | sent (or queued) | dropped
+  hold INTEGER NOT NULL DEFAULT 0,       -- 0 being written, 1 set down, 2 offered again since
+  at INTEGER NOT NULL                    -- ms, when it was last in front of you
+);
+
 -- Agents Opti started to do a job for her (dashboard/server/helpers.ts). `key` is the tmux session's own id and start
 -- time, so a session that later takes the same name is never mistaken for one.
 CREATE TABLE IF NOT EXISTS opti_helpers (

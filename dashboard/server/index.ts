@@ -6,7 +6,7 @@ import { pipeline } from 'node:stream/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { homedir } from 'node:os'
 import { basename, extname, join, normalize, sep } from 'node:path'
-import { AI_DIR, aiOrder, aiStatus, HELPER_ABOUT, helperReport, NEEDS_OK, improvePrompt, interviewPrompt, jarvisBrain, operate, projectAnswer, recommend, type JarvisAction } from './ai.ts'
+import { agentNeeds, AI_DIR, aiOrder, aiStatus, HELPER_ABOUT, helperReport, NEEDS_OK, improvePrompt, interviewPrompt, jarvisBrain, operate, projectAnswer, recommend, tidyDraft, type JarvisAction } from './ai.ts'
 import { PROVIDERS } from './fallback.ts'
 import { changes } from './git.ts'
 import { conversations, transcript } from './history.ts'
@@ -22,15 +22,16 @@ import * as tools from './tools.ts'
 import { alertsSince, notify, publicKey, pushAll, subscribe } from './push.ts'
 import { deviceCount, registerDevice, sendApns } from './apns.ts'
 import { claimPairCode, newPairCode } from './pair.ts'
-import { alerts, answerAsk, ingestHook, lateAnswer, list, looked, openAsk, poll, pollAsk, startPolling } from './state.ts'
+import { alerts, answerAsk, ingestHook, lateAnswer, list, looked, openAsk, poll, pollAsk, startPolling, type Agent } from './state.ts'
 import { config, dailyBackup, db, FLEET_BIN, FLEET_DIR, MAC_DEFAULTS, macSettings, OWNER, saveConfig } from './store.ts'
 import { capture, killSession, run, sendKey, sendText, sessionKey } from './tmux.ts'
-import { AFTER_RESET, liveTail, tail } from './detect.ts'
+import { AFTER_RESET, liveTail, menuUp, tail } from './detect.ts'
 import { usage } from './usage.ts'
 import { models } from './models.ts'
 import { kokoroInstalled, speech } from './tts.ts'
 import { readFileSync as readFile } from 'node:fs'
 import { gzipSync } from 'node:zlib'
+import * as F from './opti-flow.ts'
 import * as L from './opti-local.ts'
 import * as R from './routines.ts'
 import * as O from './opti.ts'
@@ -257,6 +258,44 @@ async function sendQueued() {
   }
 }
 
+/** A message typed into an agent, as the Agents screen sends it. */
+const typed = (a: { name: string; status: string }, text: string, phone: boolean) => sendText(a.name, a.status === 'needs_you' ? text : phoneTag(phone, text))
+/** The answer to a question or plan an agent has open as a form. */
+async function answerForm(id: string, b: Record<string, unknown>, phone: boolean) {
+  const agent = list().find(a => a.ask?.id === id && a.controllable)
+  const err = answerAsk(id, b)
+  if (err) throw new HttpError(409, err)
+  const late = agent && lateAnswer(id)
+  if (late) { // the hook stopped waiting: close the terminal's own prompt and send the answer as a message
+    await sendKey(agent.name, 'Escape')
+    await new Promise(r => setTimeout(r, 300))
+    await sendText(agent.name, phoneTag(phone, late))
+  }
+  await poll()
+}
+
+/** Send a draft the way the Agents screen would: into its form if it has one open, queued while it is busy or has something queued, else now. */
+async function sendDraft(id: number, text: string, phone: boolean): Promise<{ said: string; menu?: boolean }> {
+  const d = F.draft(id)
+  if (!d) throw new Error('That draft is already gone')
+  const a = list().find(x => x.name === d.agent && x.controllable)
+  if (!a) throw new Error(`I don't see ${d.agent} any more, so the draft is still here`)
+  const asks = a.ask?.kind === 'question' ? a.ask.questions : []
+  if (asks.length > 1) throw new Error(`${a.name} has ${asks.length} questions open at once. Answer them on its screen; the draft is still here`)
+  // typed into a menu, the Enter after it would pick whatever is highlighted
+  const menu = !a.ask && a.status === 'needs_you' && (a.quick_replies.length > 0 || menuUp(await capture(a.name).catch(() => '')))
+  if (!F.settleDraft(id, 'sent')) throw new Error('That draft is already gone')
+  try {
+    if (a.ask) await answerForm(a.ask.id, a.ask.kind === 'plan' ? { feedback: text } : { answers: { [asks[0].question]: text } }, phone)
+    else if (menu || a.status === 'working' || queue.some(q => q.agent === a.name)) {
+      await enqueue(a.name, phoneTag(phone, text))
+      return menu ? { said: `Queued for ${a.name}. It's showing a menu, so answer that first${a.quick_replies.length ? `: ${options(a)}` : ' on its screen'}.`, menu } : { said: `Queued for ${a.name}, it's busy.` }
+    } else await typed(a, text, phone)
+  } catch (e) { F.reopen(id); throw e }
+  return { said: `Sent to ${a.name}.` }
+}
+const options = (a: { quick_replies: { key: string; label: string }[] }) => a.quick_replies.map(q => `${q.key}, ${q.label}`).join('; ')
+
 function usageText(u: Awaited<ReturnType<typeof usage>>) {
   return u.map(p => `${p.tool}: ${p.windows.length ? p.windows.map(w => `${w.label} ${w.pct}% used`).join(', ') : 'unknown'}`).join('\n')
 }
@@ -290,6 +329,7 @@ const tapOnly = async (a: JarvisAction) => L.needsTap(a, await asking(a))
 async function doAction(a: JarvisAction, turn = Date.now(), thread?: number, goTo?: (path: string) => Promise<void>): Promise<string> {
   const target = a.agent ? list().find(x => x.name === a.agent && x.controllable) : undefined
   if ((a.type === 'reply' || a.type === 'key' || a.type === 'pause' || a.type === 'kill') && !target) throw new Error(`no agent named ${a.agent}`)
+  if (a.type === 'reply' && a.draft) return (await sendDraft(a.draft, a.text, false)).said
   if (a.type === 'reply') await sendText(target!.name, a.text)
   if (a.type === 'key') await sendKey(target!.name, a.key)
   if (a.type === 'pause') {
@@ -376,7 +416,7 @@ type OptiOpts = { threadId?: number; device?: string; voice?: boolean; interrupt
 const VOICE_MAX = 12_000 // characters in one spoken turn, about 15 minutes of talking
 
 /** What a test swaps out: the brain, what she says of a helper, and the voice engine. */
-export const optiDeps: { brain: typeof brain; report: typeof helperReport; synth?: (text: string, v: Voice) => Promise<string> } = { brain, report: helperReport }
+export const optiDeps: { brain: typeof brain; report: typeof helperReport; synth?: (text: string, v: Voice) => Promise<string>; tidy: typeof tidyDraft; needs: typeof agentNeeds } = { brain, report: helperReport, tidy: tidyDraft, needs: agentNeeds }
 
 /** Music a voice conversation paused comes back: when it ends, when the panel closes, or when it's gone quiet (resumeDue). */
 function resumeMusic(threadId: number) {
@@ -416,6 +456,206 @@ export async function runOpti(said: string, opts: OptiOpts, emit: O.Emit, signal
   }
 }
 
+const readAloud = () => macSettings().mac_read
+const draftCard = (d: F.Draft, gone = false): O.Card => ({ kind: 'status', id: `draft-${d.id}`, title: `Draft for ${d.agent}`, step: gone ? 'sent or dropped' : 'not sent', text: d.text || d.raw.join(' '), ...(gone ? { gone } : {}) })
+
+const flowAgents = () => projects.shown(decoratedAgents()).filter(a => !a.helper)
+type Waiting = Pick<Agent, 'name' | 'tool' | 'session_id' | 'status' | 'message' | 'ask' | 'quick_replies'>
+/** Everything a waiting agent has in front of you: its last message, then the question, plan or prompt it is stopped on. */
+async function agentWords(a: Waiting): Promise<string> {
+  const chat = a.session_id ? (await transcript(a.tool === 'unknown' ? 'claude' : a.tool, a.session_id).catch(() => null))?.messages ?? [] : []
+  const screen = () => capture(a.name).then(s => liveTail(s).join('\n')).catch(() => '')
+  const last = chat.findLast(m => m.role === 'assistant')?.text ?? ''
+  const asks = a.ask ? a.ask.plan || a.ask.questions.map(q => [q.question, ...q.options.map((o, i) => `${i + 1}. ${o.label}${o.description ? `: ${o.description}` : ''}`)].join('\n')).join('\n\n')
+    : a.status === 'needs_you' ? await screen() || [a.message, ...a.quick_replies.map(q => `${q.key}. ${q.label}`)].join('\n') : ''
+  return [last, asks].filter(Boolean).join('\n\n') || await screen() || a.message
+}
+const flowCard = (a: Waiting, text: string): O.Card => ({ kind: 'status', id: 'flow', title: a.name, step: a.status === 'needs_you' ? 'needs you' : a.status, text })
+
+/** Move an open Flow, on the Mac's screen too. Null: nobody is left, and it is closed. */
+async function flowTo(threadId: number, f: F.Flow, how: Parameters<typeof F.move>[2]) {
+  const was = f.current, name = F.move(f, flowAgents(), how)
+  if (name !== was) F.setDown(threadId, was)
+  if (!name) F.endFlow(threadId)
+  else if (f.device === 'mac') await fleet(['mac', 'show', `agent/${encodeURIComponent(name)}`]).catch(e => console.error('flow:', (e as Error).message))
+  return name
+}
+
+const FLOW_GONE: O.Event = { type: 'card', card: { kind: 'status', id: 'flow', title: 'Flow', step: 'done', gone: true } }
+const UNDO = /^(undo( that| it)?|take (that|it) back|put (that|it) back)[.!]*$/i
+
+type Desk = { t: L.Thread; said: string; opts: OptiOpts; signal: AbortSignal; did: string[]; out: O.Emit; begin: () => void; saidSoFar: () => string; judge: (waiting: string) => Promise<boolean>; show: (p: O.Proposal) => void; act: (a: JarvisAction) => Promise<boolean> }
+/** The voice side of messaging agents: what they say becomes a draft, only a send word sends it, and Flow brings up the agents waiting one by one. */
+function voiceDesk({ t, said, opts, signal, did, out, begin, saidSoFar, judge, show, act }: Desk) {
+  const say = (text: string) => { if (text) out({ type: 'text', text: `${/\S$/.test(saidSoFar()) ? '\n' : ''}${text} ` }) } // on a line of its own after her reply
+  const mac = opts.device === 'mac', made: number[] = []
+
+  /** In front of them now, tidied if being cut off left it untidied. */
+  const present = async (d: F.Draft, hold: 0 | 2, clean?: Promise<string>): Promise<F.Draft | undefined> => {
+    F.showing(d.id, t.id, hold)
+    if (!d.text) {
+      const text = await (clean ?? optiDeps.tidy(d.agent, d.raw, '', signal)).catch(e => { if (!signal.aborted) console.error('tidy:', (e as Error).message); return '' })
+      if (signal.aborted) return
+      F.setText(d.id, text || d.raw.join('\n')) // nobody could tidy it: their exact words
+    }
+    const now = F.draft(d.id)
+    if (now) out({ type: 'card', card: draftCard(now) })
+    return now
+  }
+  const line = (d?: F.Draft, lead = 'Draft for') => d ? `${lead} ${d.agent}${lead === 'Draft for' ? ' is on screen' : ''}.${readAloud() ? `\n${d.text}\n` : ' '}Say send.` : ''
+  /** A draft left behind earlier: shown and said once more. */
+  const offer = async (d = F.leftBehind(t.id)[0]) => {
+    const now = d && await present(d, 2)
+    return now ? `There's still a draft for ${now.agent}.${readAloud() ? `\n${now.text}\n` : ' '}Say send, or scratch that.` : ''
+  }
+  /** Theirs for an agent: a new draft, or more of the one it has. `text` is there when her brain already tidied it. */
+  const take = async (agent: string, given?: string[], text = '', clean?: Promise<string>) => {
+    const had = F.pending(t.id).find(d => d.agent === agent), words = given ?? (had ? [said] : heardSoFar())
+    if (had && made.includes(had.id)) { F.setText(had.id, `${had.text}\n${text || words.join('\n')}`); return present(F.draft(had.id)!, 0) } // the same words again, for another part of it
+    const d = had ? F.addWords(had.id, words) : F.addDraft(t.id, agent, words, text)
+    made.push(d.id)
+    return present(d, 0, clean ?? (had && optiDeps.tidy(agent, d.raw, had.text, signal)))
+  }
+
+  const bringUp = async (name: string, lead: string) => {
+    const a = flowAgents().find(x => x.name === name)
+    if (!a) return say(`${lead}${name} isn't running any more. Say next.`)
+    const ask = a.message.replace(/\s+/g, ' ').slice(0, 160)
+    const short = a.status === 'needs_you' ? `needs you${ask ? `: ${ask.replace(/[.?!:\s]+$/, '')}` : ''}` : a.status === 'crashed' ? 'crashed' : 'is done'
+    say(`${lead}${readAloud() ? name : `${name} ${short}`}.`)
+    const text = mac && !readAloud() ? '' : await agentWords(a)
+    if (!mac) out({ type: 'card', card: flowCard(a, text) }) // leaving Opti's screen would end a voice conversation there
+    if (readAloud()) await summary(a, text, short)
+    const d = F.pending(t.id).find(d => d.agent === name), now = d && await present(d, 0)
+    if (now) say(`Your draft for it is still here. Say send.`)
+  }
+  const summary = async (a: Waiting, text: string, short: string) => {
+    out({ type: 'working', tool: 'flow', label: `reading ${a.name}` })
+    const s = await optiDeps.needs(a.name, text, signal).catch(e => { if (!signal.aborted) console.error('flow:', (e as Error).message); return '' })
+    if (!signal.aborted) say(s || `It ${short}.`)
+  }
+  const go = async (f: F.Flow, how: 'next' | 'skip' | 'back' | 'answered', lead = '') => {
+    const was = f.current, name = await flowTo(t.id, f, how)
+    if (!name) return over(`${lead}That's everyone.`)
+    if (name === was) return say(how === 'back' ? 'This is the first one.' : how === 'next' ? `${name} is the only one left.` : `${lead}${name} is still waiting.`)
+    await bringUp(name, lead)
+  }
+  const over = async (lead: string) => {
+    F.endFlow(t.id)
+    out(FLOW_GONE)
+    F.setDown(t.id)
+    say(`${lead} Flow is done.`); say(await offer())
+  }
+  const startFlow = async () => {
+    const f = F.openFlow(t.id, opts.device ?? '', flowAgents())
+    if (!f) {
+      if (mac) await fleet(['mac', 'show', 'flow']).catch(e => console.error('flow:', (e as Error).message))
+      return say('Nobody is waiting on you.')
+    }
+    did.push('opened flow')
+    if (mac) await fleet(['mac', 'show', `agent/${encodeURIComponent(f.current)}`]).catch(e => console.error('flow:', (e as Error).message))
+    const n = F.left(f, flowAgents()).length
+    await bringUp(f.current, n > 1 ? `${n} waiting. ` : '')
+  }
+
+  /** Send it, unless what it answers needs a tap. */
+  const send = async (d: F.Draft, exact: boolean, f?: F.Flow) => {
+    if (!exact && !d.text) return say(line(await present(d, 0))) // they never saw it tidied
+    const text = exact ? d.raw.join(' ') : d.text
+    const a: JarvisAction = { type: 'reply', agent: d.agent, text, key: '', tool: '', model: '', effort: '', list: '', name: '', draft: d.id }
+    const x = list().find(x => x.name === d.agent), asked = await asking(a)
+    // with a menu up it is only queued, and a plan it only sends back: neither approves anything
+    if (asked !== '' && L.needsTap(a, asked) && x?.ask?.kind !== 'plan' && (!x?.quick_replies.length || x.ask || L.approvalWord(text) === 'yes')) {
+      const was = L.pendingProposals(t.id).find(p => p.action === JSON.stringify(a))
+      show(was ? { id: was.id, summary: was.summary, state: 'pending' } : L.propose(t.id, a))
+      out({ type: 'card', card: draftCard(d, true) }) // the one to tap has the whole message; the draft is kept until it is tapped
+      return say(`${d.agent} is asking about something big, so that one needs your tap.`)
+    }
+    let r: Awaited<ReturnType<typeof sendDraft>>
+    try { r = await sendDraft(d.id, text, opts.device === 'phone') } catch (e) { return say(`${(e as Error).message}.`) }
+    out({ type: 'card', card: draftCard({ ...d, text }, true) })
+    did.push(`${r.said.startsWith('Sent') ? 'sent to' : 'queued for'} ${d.agent}: “${text}”`)
+    await poll()
+    if (f) return r.menu ? say(r.said) : go(f, 'answered', `${r.said} `)
+    say(r.said)
+    const more = F.pending(t.id).find(d => d.hold === 0 && F.fresh(d))
+    say(more ? line(await present(more, 0)) : await offer())
+  }
+
+  /** Words heard in a voice turn: true when they were for a draft or for Flow, false when they are anything else, null when they were not for her. */
+  const hear = async (cards: boolean): Promise<boolean | null> => {
+    const s = said.trim()
+    if (UNDO.test(s)) return false
+    if (!opts.followup && !R.match(s) && L.instantScreen(s, list())?.actions[0]?.screen === 'flow') { await startFlow(); return true }
+    const f = F.flow(t.id), step = f && F.flowMove(s)
+    if (f) f.at = Date.now()
+    // moves send nothing and can be undone by the next one, so they don't wait to be judged
+    if (f && step) {
+      begin()
+      const a = flowAgents().find(a => a.name === f.current)
+      if (step === 'done') await over('')
+      else if (step === 'left') { const q = F.left(f, flowAgents()).map(a => a.name); say(q.length ? `${q.length} waiting: ${q.join(', ')}.` : 'Nobody else is waiting.') }
+      else if (step === 'read' || step === 'all') {
+        if (!a) say(`${f.current} isn't running any more. Say next.`)
+        else if (step === 'all') say(await agentWords(a))
+        else await summary(a, await agentWords(a), a.status === 'needs_you' ? 'needs you' : 'is done')
+      } else await go(f, step)
+      return true
+    }
+    const word = F.draftWord(s), yes = L.approvalWord(s), drafts = F.pending(t.id)
+    const writing = drafts.find(d => f ? d.agent === f.current : d.hold === 0 && F.fresh(d)) // more words are for this one
+    const target = writing ?? (f ? undefined : drafts.at(-1))
+    if (!f && !(writing || (word && target))) return false
+    if (L.isGoodbye(s) || (cards && yes && !(word && target))) return false
+    const here = f && list().find(a => a.name === f.current && a.controllable)
+    const choice = here && !(word && target) ? F.pick(s, here.quick_replies) : undefined
+    const plan = here?.ask?.kind === 'plan', menu = !!here?.quick_replies.length
+    const agent = f?.current ?? writing?.agent ?? ''
+    const content = !word && !choice && !(yes && (writing || plan || menu))
+    // started before she has judged them, so a follow-up isn't twice the wait
+    const clean = content ? optiDeps.tidy(agent, [...(writing?.raw ?? []), s], writing?.text ?? '', signal) : undefined
+    clean?.catch(() => {})
+    if (opts.followup) {
+      if (!await judge(`${OWNER} is ${f ? 'going through the agents waiting on them with you, and is' : ''} dictating a message to the agent ${agent || target!.agent}. More of that message, an answer for that agent, and "send" or "scratch that" are for you.${writing ? ` The message so far: ${writing.text || writing.raw.join(' ')}` : ''}`)) return null
+      begin()
+    }
+    if (content) say(line(await take(agent, [s], '', clean)))
+    else if (word && !target) say(word === 'scratch' ? 'Nothing to scratch.' : `Nothing to send to ${agent} yet.`)
+    else if (word && cards && yes) say('Say send for the draft, or yes for the card.') // "go ahead" could be either
+    else if (word && !F.fresh(target!)) say(await offer(target)) // from a while ago: seen again first
+    else if (word === 'scratch') {
+      F.settleDraft(target!.id, 'dropped')
+      out({ type: 'card', card: draftCard(target!, true) })
+      say(f ? 'Scratched. Say it again, or next.' : 'Scratched.')
+    } else if (word) await send(target!, word === 'exact', f)
+    else if (choice && f) {
+      if (!await act({ type: 'key', agent, text: choice.label, key: choice.key, tool: '', model: '', effort: '', list: '', name: '' })) return true
+      if (did.at(-1)!.startsWith("couldn't")) say(`${did.at(-1)}.`)
+      else { await poll(); await go(f, 'answered', `Told ${agent}: ${choice.label}. `) }
+    }
+    else if (writing) say('Say send when you want it sent, or scratch that.')
+    else say(plan ? 'Approving a plan takes your tap, on its screen. To change it, tell me what.' : `Which one? ${options(here!)}.`)
+    return true
+  }
+
+  /** Their words as heard, with what they were saying before when this carries on a turn that was cut. */
+  const heardSoFar = () => {
+    const rows = L.messages(t.id), all = [said]
+    for (let i = rows.length - 2; opts.interrupts && i > 0 && rows[i].who === 'bot' && JSON.parse(rows[i].meta || '{}').cut && rows[i - 1].who === 'you'; i -= 2) all.unshift(rows[i - 1].text)
+    return all
+  }
+  return {
+    hear, take, line, startFlow, wantsFlow: false,
+    /** What she adds after her own reply: the drafts it made, Flow if it was asked for, else a draft left behind. */
+    after: async function () {
+      const now = made.map(id => F.draft(id)).filter(d => !!d)
+      if (now.length) say(now.length === 1 ? line(now[0]) : `Drafts for ${now.map(d => d.agent).join(' and ')} are on screen. ${line(now[0], 'First,')}`)
+      if (this.wantsFlow) await startFlow()
+      else if (!now.length && !F.flow(t.id)) say(await offer())
+    },
+  }
+}
+
 /** Instant paths first, then Opti on Claude, then the offline brain. Everything the listener needs arrives as events. */
 async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit, signal: AbortSignal) {
   const first = L.messages(t.id).length === 0
@@ -444,8 +684,14 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
     const undo = ideas.changedIn(turn) ? turn : undefined
     return { did, brain, ...(undo ? { undo } : {}), ...(proposals.length ? { proposals } : {}), ...extra }
   }
-  const saveCut = (text: string, brain: 'claude' | 'offline') => L.addMessage(t, 'bot', text, meta(brain, { cut: true }))
+  const saveCut = (text: string, brain: 'claude' | 'offline' | 'instant') => L.addMessage(t, 'bot', text, meta(brain, { cut: true }))
   const finish = async (text: string, brain: 'claude' | 'offline' | 'instant', extra: { usd?: number; end?: boolean } = {}) => {
+    if (desk && !extra.end && !heardByDesk) { // her own reply is out: then the drafts it made, or one still waiting from before
+      const was = partial.length
+      await desk.after()
+      if (signal.aborted) return void saveCut(heard(), brain)
+      text = `${text}\n${partial.slice(was).trim()}`.trim()
+    }
     await speaker.end()
     const m = meta(brain)
     L.addMessage(t, 'bot', text, m)
@@ -456,31 +702,63 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
   const show = (p: O.Proposal) => { proposals.push(p); emit({ type: 'ask', proposal: p }) }
   const say = (text: string, extra: { end?: boolean } = {}) => { if (!forHer) begin(); out({ type: 'text', text }); return finish(text, 'instant', extra) }
 
+  /** Whether words heard without "Hey Opti" were for her, and nothing but that: no tools, no words. */
+  const judge = async (waiting: string) => {
+    let hers = false
+    const no = async () => { throw new Error('not now') }
+    if (aiOrder()[0] === 'claude' && !aiStatus().claude) {
+      await optiDeps.brain({ said, thread: t, context: `${jarvisContext()}\n${waiting}${opts.interrupts ? CUT_IN_MAYBE : ''}`, memory: '', hooks: { fleet: no, act: no, project: no, work: no, docs: no }, emit: () => {}, signal, voice: true, followup: true, addressed: () => { hers = true; return false } })
+        .catch(e => { if (!signal.aborted) console.error('opti:', (e as Error).message) })
+    }
+    return hers && !signal.aborted
+  }
+  /** What they said outright ("tell checkout yes"), unless it says yes to something only a tap may do: then a card, and false. */
+  const act = async (a: JarvisAction) => {
+    const asked = await asking(a)
+    if (asked !== '' && L.needsTap(a, asked)) {
+      const p = L.propose(t.id, a)
+      show(p)
+      out({ type: 'text', text: `That one needs your tap: ${p.summary}.` })
+      return false
+    }
+    did.push(await doAction(a, turn).catch(e => `couldn't ${a.type}: ${(e as Error).message}`))
+    return true
+  }
+  const desk = opts.voice ? voiceDesk({ t, said, opts, signal, did, out, begin, saidSoFar: () => partial, judge, show, act }) : undefined
+  let heardByDesk = false // it said all there is to say
+
   if (opts.voice && said.length > VOICE_MAX) return forHer ? say('That was too long for me, say it in two parts.') : ignore()
+
+  // "yes" / "no" answers whatever is waiting for approval in this conversation
+  // a helper's card can arrive while you are on something else, so a bare "yes" counts for it only if it came with her last message. In Flow too: there it may be for the agent that is up
+  const shown = new Set((JSON.parse(L.messages(t.id).findLast(m => m.who === 'bot')?.meta || '{}').proposals ?? []).map((p: O.Proposal) => p.id))
+  const pending = L.pendingProposals(t.id).filter(p => { const a = JSON.parse(p.action) as JarvisAction; return (!opts.followup && !(opts.voice && F.flow(t.id)) && (a.type !== 'run' || !a.name)) || shown.has(p.id) })
+
+  // a draft being dictated, or Flow: these words are for the agent
+  if (desk) {
+    const took = await desk.hear(pending.length > 0)
+    if (took !== false && signal.aborted) { if (forHer) saveCut(heard(), 'instant'); return }
+    if (took === null) return ignore()
+    if (took) { heardByDesk = true; return finish(partial.trim(), 'instant') }
+  }
 
   // "next", "stop" or "open the door" in a follow-up may be for someone else, so she decides: only "undo" stays instant
   const command = opts.followup ? '' : said
-  if (L.isGoodbye(command)) return say(['Later.', 'Go.', "I'm here if you need me."][Math.floor(Math.random() * 3)], { end: true })
+  if (L.isGoodbye(command)) {
+    const bye = ['Later.', 'Go.', "I'm here if you need me."][Math.floor(Math.random() * 3)], drafts = opts.voice ? F.pending(t.id).map(d => d.agent) : []
+    if (opts.voice) { F.setDown(t.id); if (F.endFlow(t.id)) out(FLOW_GONE) }
+    return say(drafts.length ? `${bye} ${drafts.length === 1 ? 'The draft' : 'Drafts'} for ${drafts.join(' and ')} ${drafts.length === 1 ? 'is' : 'are'} still waiting.` : bye, { end: true })
+  }
 
-  if (/^(undo( that| it)?|take (that|it) back|put (that|it) back)[.!]*$/i.test(said.trim()) && (!opts.followup || /^undo/i.test(said.trim()))) {
+  if (UNDO.test(said.trim()) && (!opts.followup || /^undo/i.test(said.trim()))) {
     const n = ideas.undoTurn()
     return say(n ? `Undone${n === 1 ? '' : `, all ${n}`}.` : "Nothing of mine to undo.")
   }
 
-  // "yes" / "no" answers whatever is waiting for approval in this conversation
-  // a helper's card can arrive while you are on something else, so a bare "yes" counts for it only if it came with her last message
-  const shown = new Set((JSON.parse(L.messages(t.id).findLast(m => m.who === 'bot')?.meta || '{}').proposals ?? []).map((p: O.Proposal) => p.id))
-  const pending = L.pendingProposals(t.id).filter(p => { const a = JSON.parse(p.action) as JarvisAction; return (!opts.followup && (a.type !== 'run' || !a.name)) || shown.has(p.id) })
   const word = pending.length ? L.approvalWord(said) : null
   if (word) {
-    if (opts.followup) { // the same judgment as anything else heard then, and nothing but the judgment: no tools, no words
-      let hers = false
-      const context = `${jarvisContext()}\nWaiting on a card you showed with your last reply: ${pending.map(p => p.summary).join('; ')}. A yes or no may be the answer to it.${opts.interrupts ? CUT_IN_MAYBE : ''}`
-      const no = async () => { throw new Error('not now') }
-      if (aiOrder()[0] === 'claude' && !aiStatus().claude) {
-        await optiDeps.brain({ said, thread: t, context, memory: '', hooks: { fleet: no, act: no, project: no, work: no, docs: no }, emit: () => {}, signal, voice: true, followup: true, addressed: () => { hers = true; return false } })
-          .catch(e => { if (!signal.aborted) console.error('opti:', (e as Error).message) })
-      }
+    if (opts.followup) { // the same judgment as anything else heard then
+      const hers = await judge(`Waiting on a card you showed with your last reply: ${pending.map(p => p.summary).join('; ')}. A yes or no may be the answer to it.`)
       if (signal.aborted) return
       if (!hers) return ignore()
       begin()
@@ -530,13 +808,14 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
   const quick = L.instant(command, list())
   if (quick) {
     for (const a of quick.actions) {
-      const asked = await asking(a)
-      if (asked === '' || !L.needsTap(a, asked)) continue
-      const p = L.propose(t.id, a)
-      show(p)
-      return say(`That one needs your tap: ${p.summary}.`)
+      // out loud, words for an agent wait for the send word; with its menu up they may be the answer, so those are checked first
+      if (desk && a.type === 'reply' && !(list().find(x => x.name === a.agent)?.quick_replies.length && await tapOnly(a))) {
+        await desk.take(a.agent, [a.text])
+        if (signal.aborted) { saveCut(heard(), 'instant'); return }
+        return finish('', 'instant') // the draft is all there is to say
+      }
+      if (!await act(a)) return finish(heard(), 'instant')
     }
-    for (const a of quick.actions) did.push(await doAction(a, turn).catch(e => `couldn't ${a.type}: ${(e as Error).message}`))
     if (quick.actions.length) await poll()
     return say(quick.say)
   }
@@ -550,6 +829,7 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
 
   const project = config.cwd && existsSync(config.cwd) ? config.cwd : homedir()
   const context = jarvisContext() + (DEVICE[opts.device ?? ''] ?? '') + (opts.voice && opts.interrupts ? (opts.followup ? CUT_IN_MAYBE : CUT_IN) : '')
+    + (desk ? F.pending(t.id).map(d => `\nA draft to ${d.agent} is waiting for ${OWNER}'s send word: “${d.text || d.raw.join(' ')}”. More words for it: reply to ${d.agent} with just those.`).join('') : '')
   const hooks: O.Hooks = {
     fleet: async argv => {
       const printed = await fleet(argv)
@@ -569,6 +849,13 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
       const asked = await asking(a), tap = L.needsTap(a, asked)
       // "do it anyway" while a card waits for a tap: handing the same thing to an agent is no way around it
       const around = tap && (a.type === 'reply' || (a.type === 'start' && !!a.with_will)) && (await Promise.all(L.pendingProposals(t.id).map(p => tapOnly(JSON.parse(p.action))))).some(Boolean)
+      const x = list().find(x => x.name === a.agent)
+      if (desk && a.type === 'reply' && !around && !(menu && (tap || F.pick(a.text, x!.quick_replies)))) {
+        if (!x?.controllable) throw new Error(`no agent named ${a.agent}`)
+        const d = await desk.take(a.agent, undefined, a.text)
+        return { ran: false, draft: d?.text ?? '', waiting: `${OWNER}'s word "send"` }
+      }
+      if (desk && a.type === 'screen' && a.screen === 'flow') { desk.wantsFlow = true; return { ran: true, result: 'opening Flow after your reply; Fleet says who is waiting' } }
       if ((L.needsApproval(a) && !(hers && a.type === 'kill')) || menu || alone || (tap && asked !== '') || around) {
         const p = L.propose(t.id, a)
         show(p)
@@ -783,7 +1070,8 @@ export const fromPhone = (req: IncomingMessage) =>
 // A note's prompt already opens with [from my "List" list…]: fold the phone into that tag rather than stacking a second one.
 const NOTE_TAG = '[from my "'
 // A leading ! (run a shell command) or / (a slash command) is for the tool itself and only works as the very first character: never tag those.
-export const tagged = (req: IncomingMessage, text: string) => !fromPhone(req) || !text.trim() || /^[!/]/.test(text) ? text
+export const tagged = (req: IncomingMessage, text: string) => phoneTag(fromPhone(req), text)
+const phoneTag = (phone: boolean, text: string) => !phone || !text.trim() || /^[!/]/.test(text) ? text
   : text.startsWith(NOTE_TAG) ? `[from my phone · ${text.slice(NOTE_TAG.length - 1)}` : `${PHONE_TAG} ${text}`
 
 /** A note you add inside a sub-project gets its first area, or it wouldn't show there. A shared link keeps to Shared. */
@@ -823,7 +1111,7 @@ const routes: [string, RegExp, Route][] = [
     const a = agentOr404(name)
     const b = await body(req)
     if (typeof b.key === 'string') await sendKey(name, b.key).catch(e => { throw new HttpError(400, e.message) })
-    else if (typeof b.text === 'string' && b.text.length <= 100_000) await sendText(name, a.status === 'needs_you' ? b.text : tagged(req, b.text))
+    else if (typeof b.text === 'string' && b.text.length <= 100_000) await typed(a, b.text, fromPhone(req))
     else throw new HttpError(400, 'send {text} or {key}')
     return { ok: true }
   }],
@@ -876,6 +1164,7 @@ const routes: [string, RegExp, Route][] = [
     const at = projects.agentPlaces().get(`name:${name}`)
     if (at) { projects.placeAgent(`name:${to}`, at); projects.placeAgent(`name:${name}`, null) }
     db.prepare('UPDATE ideas SET agent = ? WHERE agent = ?').run(to, name)
+    F.renameDrafts(name, to)
     await poll()
     return { name: to }
   }],
@@ -1066,7 +1355,7 @@ const routes: [string, RegExp, Route][] = [
     if (['sonnet', 'haiku', 'opus'].includes(b.ai_model)) patch.ai_model = b.ai_model
     const macMin = { mac_tap_ms: 100, mac_pause_ms: 500, mac_silence_ms: 1000, mac_think_ms: 0, mac_followup_ms: 2000 } // a 0 ms pause would end every turn at once
     for (const k of Object.keys(MAC_DEFAULTS) as (keyof typeof MAC_DEFAULTS)[]) if (Number.isInteger(b[k]) && b[k] >= macMin[k] && b[k] <= 60_000) patch[k] = b[k]
-    if (typeof b.mac_wake === 'boolean') patch.mac_wake = b.mac_wake
+    for (const k of ['mac_wake', 'mac_read'] as const) if (typeof b[k] === 'boolean') patch[k] = b[k]
     const paths = (v: unknown) => Array.isArray(v) && v.length <= 50 ? v.filter(x => typeof x === 'string' && x.trim() && x.length <= 1000).map(x => x.trim().replace(/^~(?=\/|$)/, homedir())) : null
     const folders = paths(b.docs_folders)
     if (folders) {
@@ -1122,8 +1411,18 @@ const routes: [string, RegExp, Route][] = [
   }],
   ['POST', /^\/api\/(?:opti|jarvis)\/end$/, async req => {
     const b = await body(req)
-    if (typeof b.thread_id === 'number') resumeMusic(b.thread_id)
+    if (typeof b.thread_id === 'number') { resumeMusic(b.thread_id); F.setDown(b.thread_id) }
     return { ok: true }
+  }],
+  // a move in the open Flow without a word, for a hand swipe
+  ['POST', /^\/api\/opti\/flow$/, async req => {
+    const b = await body(req)
+    if (!['next', 'back', 'skip'].includes(b.move)) throw new HttpError(400, 'move: next, back or skip')
+    const f = typeof b.thread_id === 'number' ? F.flow(b.thread_id) : undefined
+    if (!f) throw new HttpError(409, 'Flow is not open in that conversation')
+    const agent = await flowTo(b.thread_id, f, b.move)
+    const a = flowAgents().find(x => x.name === agent)
+    return { agent, left: agent ? F.left(f, flowAgents()).length : 0, card: a ? flowCard(a, await agentWords(a)) : null }
   }],
   ['GET', /^\/api\/(?:opti|jarvis)\/status$/, async () => ({ memory: L.memory(), working: working.size })],
   // polled by the screens with a conversation open: the helpers at work, and whether one has reported there since
@@ -1152,7 +1451,7 @@ const routes: [string, RegExp, Route][] = [
   ['GET', /^\/api\/(?:opti|jarvis)\/threads\/(\d+)$/, async (_req, [id]) => {
     const t = L.thread(int(id))
     if (!t) throw new HttpError(404, 'no such conversation')
-    return { thread: t, messages: L.messages(t.id), proposals: L.proposals(t.id), working: working.get(t.id)?.label ?? null }
+    return { thread: t, messages: L.messages(t.id), proposals: L.proposals(t.id), cards: F.pending(t.id).map(d => draftCard(d)), working: working.get(t.id)?.label ?? null }
   }],
   ['DELETE', /^\/api\/(?:opti|jarvis)\/threads\/(\d+)$/, async (_req, [id]) => { L.deleteThread(int(id)); return { ok: true } }],
   ['GET', /^\/api\/(?:opti|jarvis)\/routines$/, async () => R.all()],
@@ -1514,16 +1813,7 @@ const routes: [string, RegExp, Route][] = [
   ['POST', /^\/api\/ask$/, async req => openAsk(await body(req))],
   ['GET', /^\/api\/ask\/([\w-]+)$/, async (_req, [id]) => pollAsk(id)],
   ['POST', /^\/api\/ask\/([\w-]+)\/answer$/, async (req, [id]) => {
-    const agent = list().find(a => a.ask?.id === id && a.controllable)
-    const err = answerAsk(id, await body(req))
-    if (err) throw new HttpError(409, err)
-    const late = agent && lateAnswer(id)
-    if (late) { // the hook stopped waiting: close the terminal's own prompt and send the answer as a message
-      await sendKey(agent.name, 'Escape')
-      await new Promise(r => setTimeout(r, 300))
-      await sendText(agent.name, tagged(req, late))
-    }
-    await poll()
+    await answerForm(id, await body(req), fromPhone(req))
     return { ok: true }
   }],
 

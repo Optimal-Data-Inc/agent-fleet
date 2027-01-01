@@ -153,6 +153,7 @@ export const deleteThread = (id: number) => {
   db.prepare('DELETE FROM opti_turns WHERE thread_id = ?').run(id)
   db.prepare('DELETE FROM jarvis_messages WHERE thread_id = ?').run(id)
   db.prepare('DELETE FROM jarvis_proposals WHERE thread_id = ?').run(id)
+  db.prepare('DELETE FROM opti_drafts WHERE thread_id = ?').run(id)
   db.prepare('DELETE FROM jarvis_threads WHERE id = ?').run(id)
 }
 
@@ -213,7 +214,7 @@ export function summarize(a: JarvisAction): string {
   }
   if (a.type === 'run') return a.text
   if (a.type === 'start') return `Start a ${a.tool ? a.tool[0].toUpperCase() + a.tool.slice(1) : 'Claude'} agent${a.name ? ` called ${a.name}` : ''}${a.model ? ` (${a.model})` : ''}: “${a.text.slice(0, 160)}”`
-  if (a.type === 'reply') return `Send to ${a.agent}: “${a.text.slice(0, 160)}”`
+  if (a.type === 'reply') return `Send to ${a.agent}: “${a.draft ? a.text : a.text.slice(0, 160)}”`
   if (a.type === 'key') return `Press ${a.key} in ${a.agent}${a.text ? `: “${a.text}”` : ''}`
   if (a.type === 'pause') return `Pause ${a.agent}${a.text ? ` until ${a.text}` : ''}`
   if (a.type === 'kill') return `Stop ${a.agent} for good`

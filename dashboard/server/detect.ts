@@ -53,6 +53,9 @@ export const settle = (status: Status, tool: string, screen: string): Status =>
 // that merely contains a line like "• Importing…" can't hold a finished agent at "working".
 const SPINNING = /^\s*[^\w\s]\s+[A-Z][\w-]*…\s*\(\d+(m \d+)?s\b|esc to interrupt/m
 
+/** A menu or a y/n prompt is up: text typed now would pick something there. */
+export const menuUp = (screen: string) => NEEDS.some(r => r.test(tail(screen)))
+
 export function quickReplies(screen: string): QuickReply[] {
   const bottom = tail(screen)
   if (!NEEDS.some(r => r.test(bottom))) return []

@@ -9,6 +9,7 @@ struct OptiCard: Codable, Hashable {
     let kind: String; let id: String?; let title: String; let text: String?; let step: String?
     let columns: [String]?; let rows: [[String]]?; let value: String?; let label: String?; let delta: String?
     let chart: String?; let labels: [String]?; let series: [Series]?; let unit: String?
+    let gone: Bool? // take the card with this id off the screen
 }
 struct OptiProposal: Codable, Hashable, Identifiable { let id: Int; var summary: String; var state: String; var result: String? }
 struct OptiThread: Codable, Hashable, Identifiable { let id: Int; let title: String; let updatedAt: Int }
@@ -171,7 +172,8 @@ final class OptiModel: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDeleg
             work = nil
             if let c = e.card {
                 let key = c.id ?? UUID().uuidString // not the count: a dismissed card would free a number still in use
-                if let i = cards.firstIndex(where: { $0.key == key }) { cards[i].card = c } else { cards.append((key, c)) }
+                if c.gone == true { cards.removeAll { $0.key == key } }
+                else if let i = cards.firstIndex(where: { $0.key == key }) { cards[i].card = c } else { cards.append((key, c)) }
             }
         case "ask": if let p = e.proposal { proposals[p.id] = p; patchLast { $0.proposals.append(p.id) } }
         case "done":
@@ -226,11 +228,12 @@ final class OptiModel: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDeleg
     @discardableResult func open(_ id: Int, quiet: Bool = false) async -> Bool {
         struct Row: Decodable { let id: Int; let who: String; let text: String; let meta: String? }
         struct Meta: Decodable { let did: [String]?; let done: [String]?; let undo: Double?; let proposals: [OptiProposal]? }
-        struct Page: Decodable { let thread: OptiThread; let messages: [Row]; let proposals: [OptiProposal]; let working: String? }
+        struct Page: Decodable { let thread: OptiThread; let messages: [Row]; let proposals: [OptiProposal]; let cards: [OptiCard]?; let working: String? }
         guard let page: Page = try? await client?.get("/api/opti/threads/\(id)"), !quiet || (!busy && threadId == id) else { return false }
         turn?.cancel(); stopSpeaking()
         lastId = page.messages.last?.id ?? 0
         if page.thread.id != threadId { cards = [] } // catching up on the same conversation keeps them
+        for c in page.cards ?? [] where !cards.contains(where: { $0.key == c.id }) { cards.append((c.id ?? "", c)) } // drafts not sent yet
         threadId = page.thread.id; title = page.thread.title; busy = false; work = nil
         if voice == .thinking || voice == .speaking { endVoice() } // the voice turn went with its stream
         UserDefaults.standard.set(id, forKey: "opti.thread")
@@ -404,6 +407,8 @@ final class OptiModel: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDeleg
     }
 
     func endVoice(_ note: String = "") {
+        // over for now: a draft you hadn't sent waits, and music she paused comes back
+        if voice != .off, let threadId, let client { Task { try? await client.run("POST", "/api/opti/end", ["thread_id": threadId]) } }
         stopListening(); voice = .off; heard = ""; voiceNote = note; cutIn = false; kept = ""; under = ""
     }
 

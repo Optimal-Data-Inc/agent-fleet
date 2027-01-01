@@ -308,7 +308,7 @@ final class Speech {
         let said = self.said
         guard handsFree, pending == nil, turn == .yours, !said.isEmpty else { return } // her turn: your silence doesn't count
         let silence = Int(Date().timeIntervalSince(lastWordsAt) * 1000)
-        if silence >= 400, let cut = sendNow(said) { return endTurn(cut) }
+        if silence >= 400, let cut = sendNow(said) { return endTurn(cut.isEmpty ? said : cut) } // on its own it is the answer to a card or a draft
         if turnEnds(said, silenceMs: silence, settings) { endTurn(said) }
     }
 

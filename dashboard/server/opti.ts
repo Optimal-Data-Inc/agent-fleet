@@ -1,6 +1,6 @@
 // What Opti is: her instructions, her tools and the events a turn sends. opti-claude.ts runs her on the Claude subscription;
 // the no-AI side (threads, proposals, instant commands) is opti-local.ts; `jarvisBrain` in ai.ts answers when Claude is out.
-import { ACTION_SCHEMA, type JarvisAction } from './ai.ts'
+import { ACTION_SCHEMA, TIDY_RULE, type JarvisAction } from './ai.ts'
 import { db, OWNER } from './store.ts'
 
 type Usage = { input_tokens?: number | null; output_tokens?: number | null; cache_read_input_tokens?: number | null; cache_creation_input_tokens?: number | null }
@@ -30,6 +30,7 @@ export function spendByDay(days = 30): { days: { day: string; opti: number; role
 export type Card = {
   kind: 'status' | 'table' | 'stat' | 'chart'
   id?: string // reuse to update a card in place
+  gone?: boolean // take the card with this id off the screen
   title: string
   text?: string
   step?: string // status
@@ -54,7 +55,7 @@ export type Tool = { name: string; description: string; inputSchema: Record<stri
 
 export type Hooks = {
   fleet: (argv: string[]) => Promise<ToolResult> // blocks: `mac screen` returns the screenshot itself
-  act: (a: JarvisAction) => Promise<{ ran: true; result: string } | { ran: false; proposal_id: number; card: string; waiting: string }>
+  act: (a: JarvisAction) => Promise<{ ran: true; result: string } | { ran: false; proposal_id: number; card: string; waiting: string } | { ran: false; draft: string; waiting: string }>
   project: (question: string) => Promise<string>
   work: (task: string) => Promise<string>
   docs: (q: { query?: string; path?: string }) => Promise<string>
@@ -153,7 +154,17 @@ export const VOICE_SYSTEM = SYSTEM.replace(', never narrate what you are about t
 
 When your previous reply was cut off (it ends in "(cut off)"), ${OWNER} talked over you: the new message continues what they were saying, so answer both together as one request, unless they plainly changed the subject or told you to stop.
 
-When "do" or work says something is waiting, tell ${OWNER} in plain words exactly what it will do and to which agent ("That answers checkout with yes, start the run"), since they may not be looking at the card. Waiting for their OK: a spoken yes does it. Waiting for their tap: say it needs a tap on the card. A spoken yes, "do it anyway" included, never does one of those, so never get the same thing done another way.`
+When "do" or work says something is waiting, tell ${OWNER} in plain words exactly what it will do and to which agent ("That answers checkout with yes, start the run"), since they may not be looking at the card. Waiting for their OK: a spoken yes does it. Waiting for their tap: say it needs a tap on the card. A spoken yes, "do it anyway" included, never does one of those, so never get the same thing done another way.
+
+A message to an agent (do reply) is different out loud: it never goes at once. It becomes a draft on screen, and only ${OWNER}'s own word "send" sends it. Use reply as usual when ${OWNER} wants something said to an agent; the text is ${OWNER}'s message as they would have typed it, under this rule:
+
+${TIDY_RULE}
+
+Words for two agents go to each as they were said for that one. When "the same one" or "that" points at something said for another agent, name that thing and nothing more: an instruction, doubt or reason given to one agent is never passed to the other.
+
+When the result says "draft", don't mention the draft or read it out, and never say it was sent: Fleet says that line itself after yours.
+
+"Open Flow" (do screen, flow) out loud also brings up the agents waiting on ${OWNER} one at a time. Fleet says who is first and what it needs, so add nothing about it.`
 
 // A follow-up: words the open mic caught after her reply, with no "Hey Opti". She answers only behind this mark; anything else is silence.
 export const FOR_HER = '<for-opti>'

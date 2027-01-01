@@ -6,14 +6,14 @@ import { unlockAudio, vlog, spokenReplies } from './extras.tsx'
 import { Player } from './player.ts'
 import { approve, CardGrid, HelperStrip, ProposalView, WorkingCard } from './cards.tsx'
 import { wantsWide } from './present.ts'
-import { runTurn, type Card, type Proposal } from './turn.ts'
+import { putCard, runTurn, type Card, type Proposal } from './turn.ts'
 let cardN = 0
 
 const Recognition: any = (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition
 
 type Line = { who: 'you' | 'bot'; text: string; cut?: boolean; meta?: { did?: string[]; brain?: string; undo?: number; undone?: boolean; proposals?: Proposal[]; cut?: boolean } }
 type Thread = { id: number; title: string; updated_at: number; count?: number }
-type Page = { thread: Thread; messages: { id: number; who: 'you' | 'bot'; text: string; meta: string }[]; proposals: Proposal[]; working: string | null }
+type Page = { thread: Thread; messages: { id: number; who: 'you' | 'bot'; text: string; meta: string }[]; proposals: Proposal[]; cards?: Card[]; working: string | null }
 const IDLE_MS = 2 * 3600 * 1000
 type VoiceState = 'off' | 'listening' | 'thinking' | 'speaking' | 'tap'
 
@@ -67,7 +67,8 @@ export function Opti({ live, onClose, onOpen, onChanged, asPage, shown, talk, th
       remember.set('opti.thread', String(r.thread.id))
       setLines(r.messages.map(m => { const meta = JSON.parse(m.meta || '{}'); return { who: m.who, text: m.text, meta: { ...meta, did: meta.did ?? meta.done, brain: meta.brain ?? meta.mode } } })) // rows from before Opti say done/mode
       setProposals(Object.fromEntries(r.proposals.map(p => [p.id, p])))
-      if (r.thread.id !== threadRef.current) setCards({}) // catching up on the same conversation keeps them
+      const same = r.thread.id === threadRef.current // catching up on the same conversation keeps its cards
+      setCards(x => ({ ...(same ? x : {}), ...Object.fromEntries((r.cards ?? []).map(c => [c.id!, c])) })) // and drafts not sent yet are always there
       setList(null)
       if (r.working) follow(id, r.working)
     }).catch(() => { if (!quiet) fresh() }) }
@@ -129,7 +130,7 @@ export function Opti({ live, onClose, onOpen, onChanged, asPage, shown, talk, th
         text: t => { setWork(null); patchLast(l => ({ ...l, text: l.text + t })) },
         working: l => setWork(w => ({ label: l, since: w?.since ?? Date.now() })),
         audio: (url, t) => { if (!mutedRef.current) { if (voiceRef.current === 'thinking') { mic.current.strays = notHers(mic.current.heard, player.spoken).length; setVoice('speaking') } player.enqueue(url, t) } },
-        card: c => { setWork(null); setCards(x => ({ ...x, [c.id ?? `c${++cardN}`]: c })) },
+        card: c => { setWork(null); setCards(x => putCard(x, c.id ?? `c${++cardN}`, c)) },
         ask: p => { setProposals(x => ({ ...x, [p.id]: p })); patchLast(l => ({ ...l, meta: { ...l.meta, proposals: [...(l.meta?.proposals ?? []), p] } })) },
         done: e => {
           answered.current = true

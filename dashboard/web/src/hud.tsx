@@ -4,7 +4,7 @@ import { approve, CardGrid, HelperStrip, ProposalView, WorkingCard } from './car
 import { wantsWide } from './present.ts'
 import { Player } from './player.ts'
 import { adding, type Said } from './speech.ts'
-import { runTurn, type Card, type Proposal } from './turn.ts'
+import { putCard, runTurn, type Card, type Proposal } from './turn.ts'
 
 // The page inside Opti.app's panel: what you said, the reply as it streams, cards. The app hands words in through
 // window.opti and hears back through webkit.messageHandlers.opti. In a normal browser (no messageHandlers) it still
@@ -73,7 +73,7 @@ export function Hud() {
         text: t => { setWork(null); setReply(r => r + t) },
         working: l => setWork(w => ({ label: l, since: w?.since ?? Date.now() })),
         audio: (url, t) => { post('speaking', { text: t }); player.enqueue(url, t) },
-        card: c => { setWork(null); setCards(x => ({ ...x, [c.id ?? `c${++cardN}`]: c })) },
+        card: c => { setWork(null); setCards(x => putCard(x, c.id ?? `c${++cardN}`, c)) },
         ask: p => { turn.current[1].meta = { proposals: [p] }; setProposals(x => [...x.filter(z => z.id !== p.id), p]) },
         done: e => {
           judging.current = false

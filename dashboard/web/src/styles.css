@@ -665,6 +665,7 @@ html.holding, html.holding *, .it, .it *, .idea-body, .idea-body *, .chip-f, .ni
 .proposal-text { font-size: 13px; line-height: 1.4; }
 .proposal-actions { display: flex; gap: 6px; margin-top: 8px; }
 .opti-card { align-self: stretch; position: relative; padding-right: 30px; }
+.opti-card .proposal-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .opti-dismiss { position: absolute; top: 4px; right: 6px; background: none; border: 0; padding: 2px 6px; color: var(--dim); font-size: 16px; cursor: pointer; }
 .opti-table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 6px; }
 .opti-table th, .opti-table td { text-align: left; padding: 3px 6px; border-top: 1px solid var(--line); }

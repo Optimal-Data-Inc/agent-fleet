@@ -4,6 +4,7 @@
 export type Card = {
   kind: 'status' | 'table' | 'stat' | 'chart'
   id?: string // reuse to update a card in place
+  gone?: boolean // take the card with this id off the screen
   title: string
   text?: string
   step?: string // status
@@ -39,6 +40,9 @@ export async function* events(res: Response): AsyncGenerator<Event> {
     }
   }
 }
+
+/** The cards on screen after one more event: new, updated in place, or taken away. */
+export const putCard = (cards: Record<string, Card>, key: string, card: Card) => { const { [key]: _, ...rest } = cards; return card.gone ? rest : { ...cards, [key]: card } }
 
 export type TurnOpts = { threadId?: number | null; device: 'phone' | 'web' | 'mac'; voice?: boolean; interrupts?: boolean; followup?: boolean; speak?: boolean }
 export type TurnHandlers = {

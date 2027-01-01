@@ -232,6 +232,12 @@ shows what it needs, and `fleet role NAME answer N TEXT`, `tell TEXT` and `run` 
   Shared between your phone and Mac.
 - **Talk** starts a voice conversation. It keeps listening while Opti answers, so you can talk over it;
   saying "that's all" ends it. Music that was playing pauses for the conversation and comes back after.
+- **Messages to agents, out loud, wait for your word.** "Tell checkout …" makes a draft on screen: your words with only the
+  wording tidied, nothing left out or added. Keep talking to add to it. "Send" sends it, "send it as I said it" sends your exact
+  words, "scratch that" drops it; a pause, a "yes" or the end of the conversation never sends it. Typed messages still go at once.
+- **Flow by voice.** "Open Flow" brings up the agents waiting on you one at a time. What you say becomes the draft for that
+  agent, and sending it brings up the next. Also "next", "skip", "go back", "what's left", "read it", "read all of it", "done".
+  Settings → **Opti on Mac** turns off reading drafts and agents out loud, on every device.
 - **Usage.** No API key: Opti shares your Claude plan's limits with your agents. When Claude is out, the next one in
   Settings → **AI order** answers, more slowly.
 - **Leaving is fine.** She keeps working when you close the app or lose your connection, and sends the reply as a
