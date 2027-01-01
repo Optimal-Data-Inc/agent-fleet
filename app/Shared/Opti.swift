@@ -349,6 +349,9 @@ final class OptiModel: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDeleg
         do { engine.prepare(); try engine.start() } catch { return endVoice("The microphone wouldn't start: \(error.localizedDescription)") }
         recognition = recognizer.recognitionTask(with: req) { result, error in
             Task { @MainActor in
+                // A recogniser that was already replaced still hands over its last words. Under "talk over Opti" those
+                // read as you interrupting her, and cancelled the question you had just asked.
+                guard self.request === req else { return }
                 if self.interrupting {
                     // listening underneath her: only a real interruption counts, and a recogniser that gives up is restarted
                     if let result, Self.isInterruption(result.bestTranscription.formattedString, over: self.spoken) { self.barge() }
