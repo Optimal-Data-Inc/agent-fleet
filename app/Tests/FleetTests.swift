@@ -258,7 +258,12 @@ final class Stub: URLProtocol {
     #expect(count("agents are running the agents") == 1) // her words, but not in her order
     #expect(count("") == 0)
     #expect(OptiModel.yours("agents are running Wait, the shopping one is done.", over: hers) == "Wait, the shopping one is done.")
-    #expect(OptiModel.yours("yeah agents are running no stop", over: hers, past: 1) == "no stop") // "yeah" was the room
+    #expect(OptiModel.yours("yeah agents are running no stop", over: hers, past: 1) == "yeah no stop") // "yeah" didn't stop her, and still counts
+    #expect(OptiModel.yours("no tell her Friday", over: "", past: 1) == "no tell her Friday")
+    #expect(OptiModel.yours("tell her Friday", over: "", kept: "no") == "no tell her Friday") // the recogniser restarted in between
+    #expect(OptiModel.yours("no", over: "", past: 2) == "no")            // it took a word back
+    #expect(OptiModel.yours("agents are running", over: hers, kept: "no") == "") // nothing new: a stray never goes alone
+    #expect(OptiModel.stray("yeah agents are running no", over: hers) == "yeah no")
     #expect(OptiModel.yours("The shopping one.", over: "") == "The shopping one.") // your own turn is never trimmed
 }
 

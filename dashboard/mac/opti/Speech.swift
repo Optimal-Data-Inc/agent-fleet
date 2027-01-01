@@ -34,14 +34,41 @@ func sendNow(_ text: String) -> String? {
     return nil
 }
 
+// Talking over her, the same rules and cases as app/Shared/Opti.swift and dashboard/web/src/speech.ts.
+enum Yield { case ignore, pause, stop }
+let secondWordMs = 1000
+/// What `count` words that aren't hers mean: while she speaks the first pauses her and a second stops her; silent, it takes three.
+func yield(to count: Int, speaking: Bool) -> Yield {
+    if speaking { return count >= 2 ? .stop : count == 1 ? .pause : .ignore }
+    return count >= 3 ? .stop : .ignore
+}
+private func words(_ s: String) -> [Substring] { s.split { !$0.isLetter && !$0.isNumber && $0 != "'" && $0 != "’" } }
+/// Which words of `heard` aren't her own voice coming back: her echo keeps her order, so what doesn't line up is you.
+func notHers(_ heard: String, over spoken: String) -> [Int] {
+    let norm: (String) -> [String] = { words($0).map { $0.lowercased().replacing("’", with: "'") } }
+    return norm(heard).difference(from: norm(spoken)).insertions.map { if case .insert(let at, _, _) = $0 { at } else { 0 } }
+}
+/// The words of `heard` that are yours, without hers in between.
+func stray(_ heard: String, over spoken: String, first: Int = .max) -> String {
+    let w = words(heard)
+    return notHers(heard, over: spoken).prefix(first).map { String(w[$0]) }.joined(separator: " ")
+}
+/// What you said: the strays from before, then all of `heard` from your first word past them. Empty when it is all her.
+func yours(_ heard: String, over spoken: String, past strays: Int = 0, kept: String = "") -> String {
+    let new = notHers(heard, over: spoken)
+    guard !new.isEmpty else { return "" }
+    let past = min(strays, new.count - 1) // the recogniser took a word back: what is left still goes
+    return [kept, stray(heard, over: spoken, first: past), String(heard[words(heard)[new[past]].startIndex...])].filter { !$0.isEmpty }.joined(separator: " ")
+}
+
 final class Speech {
+    enum Turn { case yours, thinking, speaking }
     var onPartial: (String) -> Void = { _ in }
     var onTurnEnd: (String) -> Void = { _ in }   // hands-free only: the pause rule or "go ahead" decided you're done
-    var onInterrupt: (String) -> Void = { _ in } // hands-free, Opti speaking, three or more words heard (once per utterance)
+    var onHold: () -> Void = {}                  // hands-free, her turn: your first word, she waits for a second
+    var onRelease: () -> Void = {}               // no second word came: she goes on
+    var onInterrupt: () -> Void = {}             // you talked over her
     var onError: (String) -> Void = { _ in }     // recognizer errors, and the one-time "no on-device speech" notice
-    var optiSpeaking = false {                    // set by the shell from the page's speaking/idle messages
-        didSet { if !optiSpeaking { interrupted = false } }
-    }
     var settings = PauseSettings()
     private(set) var handsFree = false
 
@@ -52,7 +79,14 @@ final class Speech {
     private var heard = ""
     private var lastWordsAt = Date()
     private var timer: Timer?
-    private var interrupted = false
+    private var turn = Turn.yours
+    private var reached = false // the server has her turn: before that, stopping it would lose your words
+    private var spoken = ""     // what she has said this turn, to tell her voice from yours
+    private var strays = 0      // words of yours in `heard` that didn't stop her
+    private var kept = ""       // the same from the recognisers before this one
+    private var held = false
+    private var doubt: DispatchWorkItem?
+    private var said: String { yours(heard, over: spoken, past: strays, kept: kept) }
     private var warnedOnDevice = false
     private var pending: (() -> Void)? // set while waiting for the final transcript; calling it delivers it
 
@@ -91,6 +125,7 @@ final class Speech {
 
     /// Hold released: close the mic, wait (up to 600 ms) for the final transcript, hand it over on main.
     func stop(_ done: @escaping (String) -> Void) {
+        doubt?.cancel(); turn = .yours // nothing heard from here on may talk over her
         guard task != nil else { return DispatchQueue.main.async { done("") } }
         awaitFinal(closeMic: true) { [self] text in
             done(text)
@@ -121,7 +156,7 @@ final class Speech {
             guard !fired, let self else { return }
             fired = true
             pending = nil
-            done(heard)
+            done(said)
         }
         pending = finish
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { finish() }
@@ -130,7 +165,9 @@ final class Speech {
     private func beginTask() throws {
         task?.cancel()
         request?.endAudio()
-        heard = ""
+        if turn != .yours { kept = [kept, stray(heard, over: spoken)].filter { !$0.isEmpty }.joined(separator: " ") }
+        else { spoken = "" } // a fresh recogniser in your turn hears only you
+        heard = ""; strays = 0
         lastWordsAt = Date()
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.shouldReportPartialResults = true
@@ -149,13 +186,13 @@ final class Speech {
                 if let text { self.gotWords(text) }
                 if final, let p = self.pending { return p() }
                 // the recognizer ended on its own: send what it heard (if anything) and listen again, so hands-free never goes deaf
-                if final, self.handsFree { return self.endTurn(self.heard) }
+                if final, self.handsFree { return self.endTurn(self.turn == .yours ? self.said : "") }
                 guard let failure else { return }
                 if let p = self.pending { return p() } // ended on purpose: deliver what we have
                 self.onError(failure)
-                if self.handsFree { // retry at most once a second, only if this request is still the current one
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                        guard self.request === req, self.handsFree, self.pending == nil else { return }
+                if self.handsFree { // retry at most twice a second, only if this request is still the current one
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                        guard self.request === req, self.handsFree, self.pending == nil, self.turn != .yours || self.said.isEmpty else { return } // words of yours go at the pause first
                         do { try self.beginTask() } catch { self.onError(error.localizedDescription) }
                     }
                 }
@@ -167,17 +204,65 @@ final class Speech {
         guard text != heard, !text.isEmpty else { return }
         heard = text
         lastWordsAt = Date()
-        onPartial(text)
-        guard handsFree else { return }
-        if optiSpeaking, !interrupted, text.split(separator: " ").count >= 3 { interrupted = true; onInterrupt(text) }
+        if turn == .yours { if !said.isEmpty { onPartial(said) } } else { overhear() }
     }
 
+    // ---------- her turn (set by the shell from the page's messages) ----------
+    /// Your words went off: everything kept so far went with them.
+    func sent() { spoken = ""; kept = ""; heard = ""; strays = 0; reached = false; turn = .thinking }
+    func started() { reached = true; overhear() }
+    func speaking(_ text: String) {
+        guard turn != .yours else { return } // a late message from the reply you cut off
+        if turn == .thinking { strays = notHers(heard, over: spoken).count; turn = .speaking }
+        spoken += " " + text
+    }
+    func quiet() { if turn == .speaking { turn = .thinking } } // perhaps for as long as a tool runs
+    /// She's done. Words of yours that didn't stop her wait for what you say next.
+    func finished() {
+        guard handsFree, turn != .yours else { return }
+        release()
+        do { try beginTask() } catch { onError(error.localizedDescription) }
+        turn = .yours; spoken = ""
+    }
+    func interrupt() {
+        doubt?.cancel(); held = false // the page drops her audio, so there is nothing to let go
+        turn = .yours
+        lastWordsAt = Date()
+        onInterrupt()
+        if !said.isEmpty { onPartial(said) }
+    }
+
+    private func overhear() {
+        guard turn != .yours else { return }
+        let count = notHers(heard, over: spoken).count
+        strays = min(strays, count) // the recogniser took a word back
+        switch yield(to: count - strays, speaking: turn == .speaking) {
+        case .stop:
+            doubt?.cancel()
+            if reached { interrupt() } // else the moment it gets there: started() calls this again
+        case .pause: if !held { held = true; onHold(); settle(afterMs: secondWordMs) }
+        case .ignore: if turn == .thinking, count > strays { settle(afterMs: settings.pauseMs) }
+        }
+    }
+    /// Nothing followed: she goes on, and those words wait for what you say next.
+    private func settle(afterMs ms: Int) {
+        doubt?.cancel()
+        let d = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            strays = notHers(heard, over: spoken).count
+            release()
+        }
+        doubt = d
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ms), execute: d)
+    }
+    private func release() { doubt?.cancel(); if held { held = false; onRelease() } }
+
     private func tick() {
-        guard handsFree, pending == nil, !heard.isEmpty else { return }
-        if optiSpeaking { lastWordsAt = Date(); return } // Opti talking: your silence doesn't count
+        let said = self.said
+        guard handsFree, pending == nil, turn == .yours, !said.isEmpty else { return } // her turn: your silence doesn't count
         let silence = Int(Date().timeIntervalSince(lastWordsAt) * 1000)
-        if silence >= 400, let cut = sendNow(heard) { return endTurn(cut) }
-        if turnEnds(heard, silenceMs: silence, settings) { endTurn(heard) }
+        if silence >= 400, let cut = sendNow(said) { return endTurn(cut) }
+        if turnEnds(said, silenceMs: silence, settings) { endTurn(said) }
     }
 
     private func endTurn(_ text: String) {
@@ -188,6 +273,7 @@ final class Speech {
     private func stopAll() {
         timer?.invalidate(); timer = nil
         let p = pending; pending = nil; p?()
+        release(); turn = .yours; spoken = ""; kept = ""; strays = 0
         task?.cancel(); task = nil
         request?.endAudio(); request = nil
         engine.inputNode.removeTap(onBus: 0)

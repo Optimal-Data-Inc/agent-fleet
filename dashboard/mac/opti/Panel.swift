@@ -134,8 +134,11 @@ final class Panel: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     // shell → page
     func partial(_ text: String) { call("partial", text) }
-    func say(_ text: String) { if pageReady { call("say", text) } else { pendingSay = text } }
-    func stop() { pendingSay = nil; call("stop", nil) }
+    func say(_ text: String) { if pageReady { call("say", text) } else { pendingSay = [pendingSay, text].compactMap { $0 }.joined(separator: " ") } } // nothing you said is dropped while the page loads
+    func stop() { call("stop", nil) }
+    func interrupt() { call("interrupt", nil) } // you talked over her: the next words continue
+    func hold() { call("hold", nil) }
+    func release() { call("release", nil) }
     func end() { pendingSay = nil; call("end", nil) }
     func listen() { call("listen", nil) } // clears the last turn so "Listening…" shows; cards stay
     func note(_ text: String, link: String? = nil) { call("note", text, link) }

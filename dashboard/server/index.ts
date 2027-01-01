@@ -354,8 +354,8 @@ async function settle(p: L.Proposal, approve: boolean, turn = Date.now()) {
   }
 }
 
-// voice: the turn came from a voice conversation (only those pause music); speak false: nothing will play it (Siri, `fleet ask`, muted)
-type OptiOpts = { threadId?: number; device?: string; voice?: boolean; speak?: boolean }
+// voice: the turn came from a voice conversation (only those pause music); interrupts: their words cut in on her last reply; speak false: nothing will play it (Siri, `fleet ask`, muted)
+type OptiOpts = { threadId?: number; device?: string; voice?: boolean; interrupts?: boolean; speak?: boolean }
 
 const VOICE_MAX = 12_000 // characters in one spoken turn, about 15 minutes of talking
 
@@ -374,6 +374,9 @@ const DEVICE: Record<string, string> = {
   phone: `\n${OWNER} is on their phone, away from the Mac: keep it short, nothing about their screen or windows.`,
   routine: '\nNobody is listening: this is a scheduled routine and the reply is pushed as a message they read later. Cards are not kept, so put everything in words.',
 }
+
+// the saved reply is whole when they talked over the end of it, so only the client knows it wasn't all heard
+const CUT_IN = `\n${OWNER} cut in before hearing all of your last reply: what they say now continues or redirects what they were saying, so answer it together with their message before it.`
 
 // Opti's one voice: Emma (Kokoro, British) made on the Mac; the Mac's own default voice until `fleet tts install` has run
 const voiceNow = (): Voice => kokoroInstalled() ? { engine: 'kokoro', voice: 'bf_emma', speed: 1.3 } : { engine: 'mac', voice: '', speed: 1 }
@@ -476,7 +479,7 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
   if (first && opts.voice) fleet(['mac', 'music', 'now']).then(async now => { if (/^playing/i.test(now)) { await fleet(['mac', 'music', 'pause']); L.setMusicPaused(t.id, true) } }).catch(() => {})
 
   const project = config.cwd && existsSync(config.cwd) ? config.cwd : homedir()
-  const context = jarvisContext() + (DEVICE[opts.device ?? ''] ?? '')
+  const context = jarvisContext() + (DEVICE[opts.device ?? ''] ?? '') + (opts.voice && opts.interrupts ? CUT_IN : '')
   const hooks: O.Hooks = {
     fleet: async argv => {
       const printed = await fleet(argv)
@@ -1591,7 +1594,7 @@ export const server = createServer(async (req, res) => {
       try {
         // her history must hold what the cut turn was asked. At most 3 seconds: the offline brain and the ranker can't be cut short
         if (before) await Promise.race([before.over, new Promise(ok => setTimeout(ok, 3000))])
-        await runOpti(said, { threadId: asked, device: str(b.device, 10), voice, speak: b.speak !== false }, emit, ac.signal)
+        await runOpti(said, { threadId: asked, device: str(b.device, 10), voice, interrupts: b.interrupts === true, speak: b.speak !== false }, emit, ac.signal)
       } catch (e) {
         emit({ type: 'error', message: (e as Error).message })
       } finally {

@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
-import { isEcho, joinResults, speechChunks } from '../web/src/speech.ts'
+import { adding, joinResults, notHers, speechChunks, stray, waitMs, yieldTo, yours, type Said } from '../web/src/speech.ts'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -197,11 +197,47 @@ describe('API history', () => {
   })
 })
 
-describe('isEcho', () => {
-  it('ignores the mic hearing Opti itself', () => {
-    expect(isEcho('nothing needs you right now', 'Nothing needs you right now. Checkout is still importing.')).toBe(true)
-    expect(isEcho('stop that and tell checkout no', 'Nothing needs you right now.')).toBe(false)
-    expect(isEcho('', 'anything')).toBe(true)
+// the same cases as app/Tests/FleetTests.swift and dashboard/mac/opti/check.swift
+describe('talking over her', () => {
+  const hers = 'Three agents are running. The shopping one needs you. I’m on it.'
+  it('tells your voice from hers', () => {
+    const count = (heard: string) => notHers(heard, hers).length
+    expect(count('agents are running')).toBe(0) // her own words coming back through the mic
+    expect(count("the shopping one needs you I'm on it")).toBe(0)
+    expect(count('stop')).toBe(1)
+    expect(count('agents are running wait')).toBe(1)
+    expect(count('agents are running the agents')).toBe(1) // her words, but not in her order
+    expect(count('')).toBe(0)
+    expect(yours('agents are running Wait, the shopping one is done.', hers)).toBe('Wait, the shopping one is done.')
+    expect(yours('yeah agents are running no stop', hers, 1)).toBe('yeah no stop') // "yeah" didn't stop her, and still counts
+    expect(yours('The shopping one.', '')).toBe('The shopping one.') // your own turn is never trimmed
+    expect(yours('no tell her Friday', '', 1)).toBe('no tell her Friday')
+    expect(yours('tell her Friday', '', 0, 'no')).toBe('no tell her Friday') // the recogniser restarted in between
+    expect(yours('no', '', 2)).toBe('no') // it took a word back
+    expect(yours('agents are running', hers, 0, 'no')).toBe('') // nothing new: a stray never goes alone
+    expect(stray('yeah agents are running no', hers)).toBe('yeah no')
+  })
+  it('yields to you and not to the room', () => {
+    expect(yieldTo(0, true)).toBe('ignore')
+    expect(yieldTo(1, true)).toBe('pause') // she waits for a second word, then goes on
+    expect(yieldTo(2, true)).toBe('stop')
+    expect(yieldTo(2, false)).toBe('ignore') // silently working: two words don't stop her
+    expect(yieldTo(3, false)).toBe('stop')
+  })
+  it('shows a thought you carried on as one bubble', () => {
+    const first: Said = { who: 'you', text: 'check the calendar' }, half: Said = { who: 'bot', text: 'You have', cut: true }
+    const texts = (text: string, lines: Said[]) => adding(text, lines).map(l => l.text)
+    expect(texts('and the weather', [first, half])).toEqual(['check the calendar and the weather'])
+    expect(texts('and the weather', [first, { ...half, meta: { proposals: [7] } }])).toEqual(['check the calendar', 'You have', 'and the weather']) // a card waiting for an OK stays
+    expect(texts('thanks', [first, { who: 'bot', text: 'Nothing today.' }])).toHaveLength(3) // a whole answer stays
+    expect(texts('hi', [])).toEqual(['hi'])
+  })
+  it('waits as long as the settings say', () => {
+    const p = { mac_pause_ms: 2000, mac_think_ms: 8000, mac_silence_ms: 10000 }
+    expect(waitMs('what is running', p)).toBe(2000)
+    expect(waitMs('I was thinking, um', p)).toBe(10000)
+    expect(waitMs('set the volume to 50', p)).toBe(2000)
+    expect(waitMs('and', { ...p, mac_think_ms: 30000 })).toBe(10000) // the ceiling wins
   })
 })
 

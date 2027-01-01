@@ -97,6 +97,15 @@ describe('a voice turn', () => {
     expect(voices).toEqual([true, false])
   })
 
+  it('tells the brain he cut in, for that voice turn only', async () => {
+    const told: boolean[] = [], thread_id = L.newThread().id
+    optiDeps.brain = async o => { told.push(o.context.includes('Will cut in before hearing all of your last reply')); return { text: '', usd: 0 } }
+    await sent(await post({ text: 'and the weather', thread_id, voice: true, interrupts: true }))
+    await sent(await post({ text: 'how is it going?', thread_id, voice: true }))
+    await sent(await post({ text: 'how is it going?', thread_id, interrupts: true }))
+    expect(told).toEqual([true, false, false])
+  })
+
   it('speaks the line before a tool while the tool still runs', async () => {
     const events: Event[] = []
     let during: string[] = []

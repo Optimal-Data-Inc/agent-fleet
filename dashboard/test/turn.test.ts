@@ -65,4 +65,12 @@ describe('runTurn', () => {
     await runTurn('x', { device: 'web' }, { text: t => calls.push(t) }, ac.signal, slow)
     expect(calls).toEqual([])
   })
+  it('a turn cut off before the server has it still gets there', async () => {
+    const ac = new AbortController()
+    let onWay: AbortSignal | undefined, sent: any
+    const doFetch = (async (_url: string, init: RequestInit) => { ac.abort(); onWay = init.signal!; sent = { body: JSON.parse(init.body as string), aborted: onWay.aborted }; return sse(stream) }) as unknown as typeof fetch
+    await runTurn('x', { device: 'web', voice: true, interrupts: true }, {}, ac.signal, doFetch)
+    expect(sent).toMatchObject({ body: { text: 'x', interrupts: true }, aborted: false })
+    expect(onWay!.aborted).toBe(true) // then the stream is dropped
+  })
 })

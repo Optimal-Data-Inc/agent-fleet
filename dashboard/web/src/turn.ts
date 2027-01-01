@@ -40,7 +40,7 @@ export async function* events(res: Response): AsyncGenerator<Event> {
   }
 }
 
-export type TurnOpts = { threadId?: number | null; device: 'phone' | 'web' | 'mac'; voice?: boolean; speak?: boolean }
+export type TurnOpts = { threadId?: number | null; device: 'phone' | 'web' | 'mac'; voice?: boolean; interrupts?: boolean; speak?: boolean }
 export type TurnHandlers = {
   start?: (threadId: number) => void
   text?: (delta: string) => void
@@ -53,13 +53,16 @@ export type TurnHandlers = {
 }
 
 /** Runs one turn; resolves when the stream ends (audio may still be playing). Throws the server's text on a failed
- *  request. Once `signal` is aborted nothing more is called. */
+ *  request. Once `signal` is aborted nothing more is called, but the server still gets the message: aborting a request that
+ *  is on its way would lose your words. */
 export async function runTurn(text: string, opts: TurnOpts, on: TurnHandlers, signal: AbortSignal, doFetch: typeof fetch = fetch): Promise<void> {
+  const net = new AbortController()
   const res = await doFetch('/api/opti/turn', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
-    body: JSON.stringify({ text, thread_id: opts.threadId ?? undefined, device: opts.device, voice: opts.voice || undefined, speak: opts.speak === false ? false : undefined }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: net.signal,
+    body: JSON.stringify({ text, thread_id: opts.threadId ?? undefined, device: opts.device, voice: opts.voice || undefined, interrupts: opts.interrupts || undefined, speak: opts.speak === false ? false : undefined }),
   })
-  if (signal.aborted) return
+  if (signal.aborted) return net.abort()
+  signal.addEventListener('abort', () => net.abort())
   if (!res.ok) throw new Error(await res.text())
   for await (const e of events(res)) {
     if (signal.aborted) return

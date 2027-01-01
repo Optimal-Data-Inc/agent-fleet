@@ -3,13 +3,14 @@ import { api, usePoll, type OptiLive } from './api.ts'
 import { approve, CardGrid, HelperStrip, ProposalView, WorkingCard } from './cards.tsx'
 import { wantsWide } from './present.ts'
 import { Player } from './player.ts'
+import { adding, type Said } from './speech.ts'
 import { runTurn, type Card, type Proposal } from './turn.ts'
 
 // The page inside Opti.app's panel: what you said, the reply as it streams, cards. The app hands words in through
 // window.opti and hears back through webkit.messageHandlers.opti. In a normal browser (no messageHandlers) it still
 // works: open /#/hud?say=hello to run one turn.
 
-type Bridge = { partial(text: string): void; say(text: string): void; stop(): void; end(): void; listen(): void; note(text: string, link?: string): void }
+type Bridge = { partial(text: string): void; say(text: string): void; stop(): void; interrupt(): void; hold(): void; release(): void; end(): void; listen(): void; note(text: string, link?: string): void }
 declare global {
   interface Window { opti?: Bridge; webkit?: { messageHandlers?: { opti?: { postMessage(m: unknown): void } } } }
 }
@@ -30,6 +31,9 @@ export function Hud() {
   const [player] = useState(() => new Player())
   const root = useRef<HTMLDivElement>(null)
   const ran = useRef(false)
+  const turn = useRef<Said[]>([]) // what you asked and her reply so far, to show a thought you carried on as one
+  const answered = useRef(false) // her whole reply is here, even if she is still reading it out
+  const cutIn = useRef(false) // your next words talked over her
 
   const opti = usePoll<OptiLive>('/api/opti/live', 2000, () => {}).data
   const seen = useRef<{ thread: number | null; id: number }>({ thread: null, id: 0 })
@@ -53,18 +57,21 @@ export function Hud() {
     player.spoken = ''
     const ac = new AbortController()
     abort.current = ac
-    setYou(text); setLive(false); setReply(''); setWork(null); showNote(''); setProposals(x => x.filter(p => p.state === 'pending'))
-    let spoke = false
+    const interrupts = cutIn.current
+    cutIn.current = false; answered.current = false
+    turn.current = [...adding(text, turn.current).slice(-1), { who: 'bot', text: '' }]
+    setYou(turn.current[0].text); setLive(false); setReply(''); setWork(null); showNote(''); setProposals(x => x.filter(p => p.state === 'pending'))
+    player.onQuiet = () => { if (!ac.signal.aborted) post('quiet') }
     try {
-      await runTurn(text, { threadId: thread.current, device: 'mac', voice: true }, {
-        start: id => { thread.current = id },
+      await runTurn(text, { threadId: thread.current, device: 'mac', voice: true, interrupts }, {
+        start: id => { thread.current = id; post('start') },
         text: t => { setWork(null); setReply(r => r + t) },
         working: l => setWork(w => ({ label: l, since: w?.since ?? Date.now() })),
-        audio: (url, t) => { if (!spoke) { spoke = true; post('speaking') } player.enqueue(url, t) },
+        audio: (url, t) => { post('speaking', { text: t }); player.enqueue(url, t) },
         card: c => { setWork(null); setCards(x => ({ ...x, [c.id ?? `c${++cardN}`]: c })) },
-        ask: p => setProposals(x => [...x.filter(z => z.id !== p.id), p]),
-        done: e => { setWork(null); if (e.text) setReply(e.text); post('done', { end: e.end, did: e.did }); refresh() },
-        error: m => { setWork(null); showNote(m); post('error') },
+        ask: p => { turn.current[1].meta = { proposals: [p] }; setProposals(x => [...x.filter(z => z.id !== p.id), p]) },
+        done: e => { answered.current = true; setWork(null); if (e.text) setReply(e.text); post('done', { end: e.end, did: e.did }); refresh() },
+        error: m => { answered.current = true; setWork(null); showNote(m) }, // idle follows, once she has stopped talking
       }, ac.signal)
       if (!ac.signal.aborted) await player.done()
     } catch (e) {
@@ -76,11 +83,12 @@ export function Hud() {
     if (!ac.signal.aborted) post('idle')
   }
   const stop = () => { abort.current?.abort(); player.stop(); setWork(null) }
+  const interrupt = () => { stop(); cutIn.current = true; if (turn.current[1]) turn.current[1].cut = !answered.current }
   // Cancel on the working card: the same as talking over Opti, plus a note. Agents already asked to do something keep going.
   const cancel = () => { stop(); showNote('Stopped. Anything Opti already asked an agent to do keeps going.'); post('idle') }
   // music comes back; the thread stays for follow-ups (the server starts a fresh one after its 2 h idle rule)
-  const end = () => { stop(); if (thread.current) api.post('/api/opti/end', { thread_id: thread.current }).catch(() => {}) }
-  const listen = () => { setYou(''); setReply(''); setWork(null); showNote(''); setLive(true) }
+  const end = () => { stop(); cutIn.current = false; if (thread.current) api.post('/api/opti/end', { thread_id: thread.current }).catch(() => {}) }
+  const listen = () => { turn.current = []; cutIn.current = false; setYou(''); setReply(''); setWork(null); showNote(''); setLive(true) }
   // a card answered by voice ("yes") or in another window stops showing Approve/No
   const refresh = () => {
     if (thread.current) api.get<{ proposals: Proposal[] }>(`/api/opti/threads/${thread.current}`)
@@ -95,7 +103,7 @@ export function Hud() {
   }
 
   useEffect(() => {
-    window.opti = { partial: t => { setYou(t); setLive(true); showNote('') }, say, stop, end, listen, note: showNote }
+    window.opti = { partial: t => { setYou(adding(t, turn.current).at(-1)!.text); setLive(true); showNote('') }, say, stop, interrupt, hold: () => player.hold(), release: () => player.release(), end, listen, note: showNote }
     post('ready')
     const q = new URLSearchParams(location.hash.split('?')[1] ?? location.search).get('say')
     if (q && !ran.current) { ran.current = true; say(q) }

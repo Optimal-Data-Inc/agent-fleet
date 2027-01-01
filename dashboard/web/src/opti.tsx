@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { isEcho, joinResults } from './speech.ts'
+import { adding, joinResults, notHers, SECOND_WORD_MS, stray, waitMs, yieldTo, yours, type Patience } from './speech.ts'
 import { api, remember, type OptiLive } from './api.ts'
 import { ago, isPhone, MicIcon } from './components.tsx'
 import { unlockAudio, vlog, spokenReplies } from './extras.tsx'
@@ -11,7 +11,7 @@ let cardN = 0
 
 const Recognition: any = (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition
 
-type Line = { who: 'you' | 'bot'; text: string; meta?: { did?: string[]; brain?: string; undo?: number; undone?: boolean; proposals?: Proposal[]; cut?: boolean } }
+type Line = { who: 'you' | 'bot'; text: string; cut?: boolean; meta?: { did?: string[]; brain?: string; undo?: number; undone?: boolean; proposals?: Proposal[]; cut?: boolean } }
 type Thread = { id: number; title: string; updated_at: number; count?: number }
 type Page = { thread: Thread; messages: { id: number; who: 'you' | 'bot'; text: string; meta: string }[]; proposals: Proposal[]; working: string | null }
 const IDLE_MS = 2 * 3600 * 1000
@@ -45,7 +45,12 @@ export function Opti({ live, onClose, onOpen, onChanged, asPage, shown, talk, th
   const abort = useRef<AbortController | null>(null)
   const turnN = useRef(0) // which voice turn is current: an older one that was talked over must not touch the state
   const [player] = useState(() => new Player())
-  const spokeAt = useRef(0) // when Opti last stopped talking: the mic's late results from before then can still be its echo
+  // the open mic. strays: words of yours in `heard` that didn't stop her; kept: the same from the recognisers before this one
+  const mic = useRef({ heard: '', strays: 0, kept: '', doubt: 0, hear: () => {}, close: () => {} })
+  const reached = useRef(false) // the server has this turn: before that, talking over her waits
+  const answered = useRef(false) // her whole reply is here, even if she is still reading it out
+  const cutIn = useRef(false) // your next words talked over her
+  const patience = useRef<Patience>({ mac_pause_ms: 2000, mac_think_ms: 8000, mac_silence_ms: 10000 })
   const setVoice = (v: VoiceState) => { voiceRef.current = v; setVoiceState(v) }
 
   const lastId = useRef(0) // the newest message this page has loaded
@@ -110,27 +115,30 @@ export function Opti({ live, onClose, onOpen, onChanged, asPage, shown, talk, th
     player.stop()
     const ac = new AbortController()
     abort.current = ac
-    ended.current = false
+    ended.current = false; reached.current = false; answered.current = false
+    const interrupts = voiceTurn && cutIn.current
+    cutIn.current = false
     setBusy(true)
     player.spoken = ''
     if (!mutedRef.current) unlockAudio()
-    setLines(l => [...l, { who: 'you', text }, { who: 'bot', text: '' }])
+    setLines(l => [...adding(text, l), { who: 'bot', text: '' }])
     setWork({ label: 'thinking', since: Date.now() })
     try {
-      await runTurn(text, { threadId: threadRef.current, device: isPhone() ? 'phone' : 'web', voice: voiceTurn, speak: !mutedRef.current }, {
-        start: id => { if (id !== threadRef.current) { setThreadId(id); remember.set('opti.thread', String(id)); setTitle(t => t || text.slice(0, 70)) } },
+      await runTurn(text, { threadId: threadRef.current, device: isPhone() ? 'phone' : 'web', voice: voiceTurn, interrupts, speak: !mutedRef.current }, {
+        start: id => { if (id !== threadRef.current) { setThreadId(id); remember.set('opti.thread', String(id)); setTitle(t => t || text.slice(0, 70)) } reached.current = true; overhear() },
         text: t => { setWork(null); patchLast(l => ({ ...l, text: l.text + t })) },
         working: l => setWork(w => ({ label: l, since: w?.since ?? Date.now() })),
-        audio: (url, t) => { if (!mutedRef.current) { if (voiceRef.current === 'thinking') setVoice('speaking'); player.enqueue(url, t) } },
+        audio: (url, t) => { if (!mutedRef.current) { if (voiceRef.current === 'thinking') { mic.current.strays = notHers(mic.current.heard, player.spoken).length; setVoice('speaking') } player.enqueue(url, t) } },
         card: c => { setWork(null); setCards(x => ({ ...x, [c.id ?? `c${++cardN}`]: c })) },
         ask: p => { setProposals(x => ({ ...x, [p.id]: p })); patchLast(l => ({ ...l, meta: { ...l.meta, proposals: [...(l.meta?.proposals ?? []), p] } })) },
         done: e => {
+          answered.current = true
           setWork(null)
           patchLast(l => ({ ...l, text: e.text || l.text, meta: { ...l.meta, did: e.did, undo: e.undo, brain: e.brain } }))
           ended.current = e.end
           if (e.did.length) onChanged()
         },
-        error: m => { setWork(null); patchLast(l => ({ ...l, text: `${l.text} (${m})`.trim() })) },
+        error: m => { answered.current = true; setWork(null); patchLast(l => ({ ...l, text: `${l.text} (${m})`.trim() })) },
       }, ac.signal)
     } catch (e) {
       // the connection dropped, not the turn: if the server got the message, pick the conversation up from there
@@ -151,7 +159,7 @@ export function Opti({ live, onClose, onOpen, onChanged, asPage, shown, talk, th
     player.stop()
     setWork(null)
     patchLast(l => ({ ...l, text: `${l.text}\nStopped. Anything Opti already asked an agent to do keeps going.`.trim() }))
-    if (voiceRef.current === 'thinking') { spokeAt.current = Date.now(); setVoice('listening') }
+    if (herTurn()) yourTurn()
   }
 
   const undo = (i: number, turn: number) => api.post('/api/opti/undo', { turn })
@@ -168,7 +176,41 @@ export function Opti({ live, onClose, onOpen, onChanged, asPage, shown, talk, th
   // ---------- voice: the mic stays open while Opti thinks and speaks, so you can talk over it ----------
   // iPhone notes carried over: keep what was heard even if it never went final, decide "done talking" on a pause
   // ourselves, and when the mic won't come back wait for a tap instead of giving up.
+  // Talking over her: while she speaks your first word pauses her and a second within a second stops her; while she is
+  // silent it takes three. Words that didn't stop her go in front of what you say next.
   const talked = useRef(false)
+  const herTurn = () => voiceRef.current === 'thinking' || voiceRef.current === 'speaking'
+  const overhear = () => {
+    if (!herTurn()) return
+    const m = mic.current, speaking = voiceRef.current === 'speaking'
+    const count = notHers(m.heard, player.spoken).length
+    m.strays = Math.min(m.strays, count) // the recogniser took a word back
+    const y = yieldTo(count - m.strays, speaking)
+    if (y === 'stop') {
+      clearTimeout(m.doubt)
+      if (reached.current) barge() // else the moment it gets there: `start` calls this again
+    } else if (y === 'pause') { if (!player.held) { player.hold(); settle(SECOND_WORD_MS) } }
+    else if (!speaking && count > m.strays) settle(patience.current.mac_pause_ms)
+  }
+  /** Nothing followed: she goes on, and those words wait for what you say next. */
+  const settle = (ms: number) => {
+    const m = mic.current
+    clearTimeout(m.doubt)
+    m.doubt = window.setTimeout(() => { m.strays = notHers(m.heard, player.spoken).length; player.release() }, ms)
+  }
+  const barge = () => {
+    abort.current?.abort(); player.stop()
+    cutIn.current = true; ended.current = false
+    setBusy(false); setWork(null); setVoice('listening')
+    const cut = !answered.current
+    patchLast(l => ({ ...l, cut, text: l.text || '(stopped)' }))
+    mic.current.hear()
+  }
+  /** This recogniser is over while it's her turn: your words in it are kept. */
+  const keep = () => { const m = mic.current; m.kept = [m.kept, stray(m.heard, player.spoken)].filter(Boolean).join(' '); m.heard = ''; m.strays = 0 }
+  /** She's done: everything from here is you, on a fresh recogniser. */
+  const yourTurn = () => { keep(); clearTimeout(mic.current.doubt); player.release(); setVoice('listening'); mic.current.close(); listenOnce() }
+  player.onQuiet = () => { if (voiceRef.current === 'speaking') setVoice('thinking') } // perhaps for as long as a tool runs
   const listenOnce = () => {
     if (voiceRef.current === 'off') return
     let r: any
@@ -176,38 +218,34 @@ export function Opti({ live, onClose, onOpen, onChanged, asPage, shown, talk, th
     r.lang = navigator.language || 'en-US'
     r.interimResults = true
     r.continuous = true
-    let heard = ''
+    const m = mic.current
+    m.heard = ''; m.strays = 0
+    if (!herTurn()) player.spoken = '' // a fresh recogniser in your turn hears only you
     let finished = false
     let started = false
     let pause = 0
     const timers: number[] = []
-    const finish = (said: string) => {
-      if (finished) return
+    const said = () => yours(m.heard, player.spoken, m.strays, m.kept)
+    m.close = () => {
       finished = true
       timers.forEach(clearTimeout)
       clearTimeout(pause)
       try { r.abort() } catch {}
       setCaption('')
-      if (voiceRef.current !== 'off' && voiceRef.current !== 'tap') turn(said.trim())
     }
-    const stopSoon = (ms: number) => { clearTimeout(pause); pause = window.setTimeout(() => { try { r.stop() } catch {} ; timers.push(window.setTimeout(() => finish(heard), 300)) }, ms) }
+    const finish = () => {
+      if (finished) return
+      m.close()
+      if (herTurn()) { keep(); listenOnce() } // it just ended: never go deaf to you
+      else if (voiceRef.current === 'listening') turn(said())
+    }
+    const stopSoon = (ms: number) => { clearTimeout(pause); pause = window.setTimeout(() => { try { r.stop() } catch {} ; timers.push(window.setTimeout(finish, 300)) }, ms) }
     r.onstart = () => { started = true; vlog('mic open') }
-    // Echo: results that began while Opti was talking (or within 1.5 s after, for recognition lag) are checked against
-    // what it said; leading final ones that are only its voice are skipped for good, and only the rest is joined.
-    // ponytail: per-result check; iOS sometimes repeats the whole phrase in one result, then echo + your words stay joined.
-    let from = 0 // first result that isn't Opti's own voice
-    let checked = 0 // results before this index began inside the echo window
+    m.hear = () => { const text = said(); if (text) { setCaption(text); stopSoon(waitMs(text, patience.current)) } }
     r.onresult = (e: any) => {
-      const res: any[] = Array.from(e.results)
-      const busy = voiceRef.current === 'speaking' || voiceRef.current === 'thinking'
-      if (busy || Date.now() - spokeAt.current < 1500) checked = res.length
-      while (from < checked && res[from].isFinal && isEcho(res[from][0].transcript, player.spoken)) from++
-      const text = joinResults(res.slice(from).map(x => x[0].transcript as string))
-      if (!text || (from < checked && isEcho(text, player.spoken))) return // nothing yet, or an unfinished result that's still its voice
-      if (busy && text.split(/\s+/).length < 3) return // while Opti talks, three real words interrupt it; tap the orb to stop it
-      heard = text
-      setCaption(heard)
-      stopSoon(1200) // 1.2 s without new words = done talking
+      if (finished) return // a replaced recogniser still hands over its last words
+      m.heard = joinResults(Array.from(e.results as ArrayLike<any>).map(x => x[0].transcript as string))
+      if (herTurn()) overhear(); else m.hear()
     }
     r.onerror = (e: any) => {
       const err = e?.error ?? ''
@@ -215,37 +253,44 @@ export function Opti({ live, onClose, onOpen, onChanged, asPage, shown, talk, th
       if (err === 'no-speech' || err === 'aborted') return
       if ((err === 'not-allowed' || err === 'service-not-allowed') && !talked.current)
         return (finished = true, endVoice("I can't use the microphone here. Allow it in Settings, or type instead."))
+      if (finished) return
+      if (herTurn() && !err.includes('not-allowed')) { // listen again in half a second, unless something else already did
+        keep(); m.close()
+        return void setTimeout(() => { if (rec.current === r && (herTurn() || voiceRef.current === 'listening')) listenOnce() }, 500)
+      }
+      if (said()) return // onend follows and sends what you said
       finished = true
       needTap()
     }
-    r.onend = () => { vlog(`mic end, heard ${heard.length} chars`); finish(heard) }
+    r.onend = () => { vlog(`mic end, heard ${m.heard.length} chars`); finish() }
     rec.current = r
     try { r.start() } catch (e) { vlog(`mic start threw ${(e as Error).message}`); return needTap() }
     timers.push(window.setTimeout(() => { if (!started && !finished) { vlog('mic never opened'); finished = true; try { r.abort() } catch {} ; needTap() } }, 2500))
-    timers.push(window.setTimeout(() => { if (!heard) stopSoon(0) }, 9000))
+    timers.push(window.setTimeout(() => { if (!m.heard) stopSoon(0) }, 9000))
   }
   const turn = async (said: string) => {
     if (!said) {
-      if (voiceRef.current === 'speaking' || voiceRef.current === 'thinking') return listenOnce() // Opti is busy: silence doesn't count
-      if (++quiet.current >= 2) return needTap()
+      if (++quiet.current >= 2) { mic.current.kept = ''; return needTap() } // you said nothing more
       return listenOnce()
     }
     quiet.current = 0
     talked.current = true
+    mic.current.kept = '' // gone with this message
     setVoice('thinking')
     const me = ++turnN.current
-    listenOnce() // keep hearing you while Opti works: three or more words cut in with a new question (to just stop it, tap the orb)
+    listenOnce() // keep hearing you while Opti works (to just stop it, tap the orb)
     await ask(said, true)
     if (me !== turnN.current || voiceRef.current === 'off') return
     if (ended.current) return endVoice()
-    if (voiceRef.current === 'speaking' || voiceRef.current === 'thinking') { spokeAt.current = Date.now(); setVoice('listening') }
+    if (herTurn()) yourTurn()
   }
-  const needTap = () => { vlog('needs a tap'); if (voiceRef.current !== 'off') { setCaption(''); setVoice('tap') } }
+  const needTap = () => { vlog('needs a tap'); if (herTurn()) keep(); if (voiceRef.current !== 'off') { setCaption(''); setVoice('tap') } }
   const startVoice = () => {
     if (voiceRef.current !== 'off') return // the autoTalk timer and a tap must not open two mics
     if (!Recognition) return setLines(l => [...l, { who: 'bot', text: "Voice conversations aren't available in this browser. Type, or use the keyboard's mic key." }])
     unlockAudio()
     player.stop()
+    api.get<Patience>('/api/settings').then(s => { patience.current = s }).catch(() => {})
     quiet.current = 0
     setVoice('listening')
     listenOnce()
@@ -253,6 +298,7 @@ export function Opti({ live, onClose, onOpen, onChanged, asPage, shown, talk, th
   const endVoice = (why?: string) => {
     setVoice('off')
     setCaption('')
+    clearTimeout(mic.current.doubt); mic.current.kept = ''; mic.current.heard = ''; cutIn.current = false
     try { rec.current?.abort() } catch {}
     abort.current?.abort()
     player.stop()
@@ -260,7 +306,7 @@ export function Opti({ live, onClose, onOpen, onChanged, asPage, shown, talk, th
     if (why) setLines(l => [...l, { who: 'bot', text: why }])
   }
   const tapOrb = () => {
-    if (voice === 'speaking' || voice === 'thinking') { abort.current?.abort(); player.stop(); spokeAt.current = Date.now(); setVoice('listening') } // cut it off; the mic is already open; a pending card stays pending
+    if (voice === 'speaking' || voice === 'thinking') { abort.current?.abort(); player.stop(); yourTurn() } // cut it off; a pending card stays pending
     else if (voice === 'listening') { try { rec.current?.stop() } catch {} }
     else if (voice === 'tap') { unlockAudio(); quiet.current = 0; setVoice('listening'); listenOnce() }
   }

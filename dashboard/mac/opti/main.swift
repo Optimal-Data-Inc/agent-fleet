@@ -45,7 +45,9 @@ final class Shell: NSObject, NSApplicationDelegate {
         hotkey.onEvent = { [weak self] e in if e == .pressed { self?.pressed() } else { self?.released() } }
         speech.onPartial = { [weak self] t in self?.heard(t) }
         speech.onTurnEnd = { [weak self] t in self?.turnEnded(t) }
-        speech.onInterrupt = { [weak self] _ in self?.interrupted() }
+        speech.onInterrupt = { [weak self] in self?.interrupted() }
+        speech.onHold = { [weak self] in self?.panel.hold() }
+        speech.onRelease = { [weak self] in self?.panel.release() }
         speech.onError = { [weak self] m in self?.panel.note(m) }
         loadSettings()
     }
@@ -82,7 +84,7 @@ final class Shell: NSObject, NSApplicationDelegate {
             }
         case .listening, .speaking:
             if heldMs <= settings.tapMs { endConversation() }
-            else { if state == .speaking { interrupted() }; speech.forceTurnEnd() }
+            else { if state == .speaking { speech.interrupt() }; speech.forceTurnEnd() }
         case .idle, .sending: break
         }
     }
@@ -118,12 +120,11 @@ final class Shell: NSObject, NSApplicationDelegate {
         guard state == .listening else { return }
         state = .speaking
         quietTimer?.invalidate()
-        speech.optiSpeaking = true
+        speech.sent()
         panel.say(said)
     }
-    func interrupted() { // three real words while Opti talks
-        panel.stop()
-        speech.optiSpeaking = false
+    func interrupted() { // you talked over her, or held the key while she answered
+        panel.interrupt()
         endAfterIdle = false
         state = .listening
         armQuiet()
@@ -132,9 +133,11 @@ final class Shell: NSObject, NSApplicationDelegate {
     // ---------- the page ----------
     func fromPage(_ type: String, _ d: [String: Any]) {
         switch type {
-        case "speaking": speech.optiSpeaking = true
+        case "start": speech.started()
+        case "speaking": speech.speaking(d["text"] as? String ?? "") // one sentence, as it is queued
+        case "quiet": speech.quiet()
         case "idle", "error":
-            speech.optiSpeaking = false
+            speech.finished()
             if endAfterIdle { endAfterIdle = false; return endConversation() }
             if state == .speaking { state = .listening; armQuiet() }
             else if state == .sending { state = .idle; panel.end(); panel.fadeLater() } // a hold turn paused the music: end() brings it back
@@ -153,7 +156,6 @@ final class Shell: NSObject, NSApplicationDelegate {
     func endConversation() {
         quietTimer?.invalidate()
         speech.stop { _ in }
-        speech.optiSpeaking = false
         endAfterIdle = false
         panel.end() // the page posts /api/opti/end for its thread: music comes back
         state = .idle
