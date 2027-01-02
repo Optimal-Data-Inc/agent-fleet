@@ -97,6 +97,16 @@ func cameraSwitch(_ text: String, byName: Bool = false) -> Bool? {
     return byName && m[1].substring == nil && !optiNames.contains { said.hasSuffix(" " + $0) } ? nil : true
 }
 
+/// The loudest sample a microphone has delivered, for telling a silent mic from a quiet room. Written on the audio thread.
+final class Level {
+    var peak: Float = 0
+    func hear(_ buf: AVAudioPCMBuffer) {
+        guard let d = buf.floatChannelData?[0] else { return }
+        var i = 0
+        while i < Int(buf.frameLength) { let v = abs(d[i]); if v > peak { peak = v }; i += 8 }
+    }
+}
+
 final class Speech {
     enum Turn { case yours, thinking, speaking }
     var onPartial: (String) -> Void = { _ in }
@@ -124,6 +134,8 @@ final class Speech {
     private var doubt: DispatchWorkItem?
     private var said: String { yours(heard, over: spoken, past: strays, kept: kept) }
     private var warnedOnDevice = false
+    private var plainMic = false // echo cancelling gave silence here: the plain mic and the word filter do the job until the app restarts
+    private var level: Level?
     private var noted = false // one "hearing words" log line per recogniser
     private var feeder: (() -> Void)? // set while the wake listener's mic supplies the words; calling it closes that mic
     var fed: Bool { feeder != nil }
@@ -146,16 +158,32 @@ final class Speech {
         self.handsFree = handsFree
         let input = engine.inputNode
         // echo cancellation (what FaceTime uses): hands-free, the mic must not hear Opti's own voice from the speakers
-        try input.setVoiceProcessingEnabled(handsFree)
-        if handsFree { // voice processing ducks other audio by default: leave the music and Opti's voice at full volume
+        let cancelling = handsFree && !plainMic
+        try input.setVoiceProcessingEnabled(cancelling)
+        if cancelling { // voice processing ducks other audio by default: leave the music and Opti's voice at full volume
             input.voiceProcessingOtherAudioDuckingConfiguration = AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: false, duckingLevel: .min)
+            _ = engine.mainMixerNode // echo cancelling is one unit for in and out: with no output side the input can stay silent
         }
+        let level = Level()
+        self.level = level
         do {
             try beginTask()
             engine.prepare()
             try engine.start()
         } catch { stopAll(); throw error }
-        note("open, hands-free \(handsFree)")
+        let f = input.outputFormat(forBus: 0)
+        note("open, hands-free \(handsFree), echo cancelling \(cancelling), \(Int(f.sampleRate)) Hz, \(f.channelCount) ch")
+        if cancelling { // this Mac's echo-cancelled mic has given pure silence: find out early and fall back to the plain one
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                guard let self, self.level === level, self.handsFree else { return }
+                self.note("loudest sample in 2.5 s: \(level.peak)")
+                guard level.peak < 0.0005 else { return }
+                self.plainMic = true
+                self.note("echo-cancelled mic is silent: using the plain mic")
+                let (t, sp, k) = (self.turn, self.spoken, self.kept) // reopening must not forget whose turn it is or what she has said
+                do { try self.start(handsFree: true); self.turn = t; self.spoken = sp; self.kept = k } catch { self.onError(error.localizedDescription) }
+            }
+        }
         if handsFree { startTicking() }
     }
     private func startTicking() {
@@ -244,7 +272,7 @@ final class Speech {
         request = req
         let input = engine.inputNode
         input.removeTap(onBus: 0)
-        try input.__installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0), error: ()) { buf, _ in req.append(buf) } // macOS 27 throwing tap (Swift-refined name); switch to the refined name when AVFAudio ships one
+        try input.__installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0), error: ()) { [level] buf, _ in req.append(buf); level?.hear(buf) } // macOS 27 throwing tap (Swift-refined name); switch to the refined name when AVFAudio ships one
         task = recognizer.recognitionTask(with: req) { [weak self] result, error in
             let text = result?.bestTranscription.formattedString
             let final = result?.isFinal ?? false
