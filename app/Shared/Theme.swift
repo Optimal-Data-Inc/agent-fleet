@@ -75,17 +75,44 @@ struct FormField: View {
     var body: some View { TextField(hint, text: $text, prompt: Text(hint), axis: axis).labelsHidden() }
 }
 
+/// How wide the Mac's list column may be: never gone, never most of the window.
+enum ListWidth {
+    static func clamp(_ width: Double) -> Double { min(max(width, 220), 520) }
+}
+
 /// A list beside what's picked in it, inside a tab.
 struct ListDetail<L: View, D: View>: View {
     @ViewBuilder var list: L
     @ViewBuilder var detail: D
+    #if os(macOS)
+    @AppStorage("listWidth") private var saved = 300.0
+    @State private var dragStart: Double?
+    private var width: Double { ListWidth.clamp(saved) }
+    #endif
     var body: some View {
         #if os(macOS)
         // Not a NavigationSplitView on the Mac: inside the tab sidebar (itself a split view) macOS 27 inset the detail twice,
         // which pushed a whole chat to the right, and a saved "collapsed" layout could hide the list with no way back.
         HStack(spacing: 0) {
-            NavigationStack { list }.frame(width: 300)
-            Divider()
+            NavigationStack { list }.frame(width: width)
+            // a hand-made handle for the same reason: HSplitView can't keep one saved width across all three pages
+            Divider().overlay {
+                Color.clear.frame(width: 8).contentShape(Rectangle())
+                    .pointerStyle(.columnResize)
+                    // global: the handle moves with the width, so its own coordinates would make the drag jitter
+                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                        .onChanged {
+                            let start = dragStart ?? width
+                            dragStart = start
+                            saved = ListWidth.clamp(start + $0.translation.width)
+                        }
+                        .onEnded { _ in dragStart = nil })
+                    .accessibilityElement()
+                    .accessibilityLabel("Resize list")
+                    .accessibilityValue("\(Int(width)) points")
+                    .accessibilityAdjustableAction { saved = ListWidth.clamp(width + ($0 == .increment ? 20 : -20)) }
+            }
+            .zIndex(1) // the grab area overlaps the detail, which would otherwise take its clicks
             detail.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         #else
