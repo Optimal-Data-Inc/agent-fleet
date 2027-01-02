@@ -15,6 +15,7 @@ export type Config = {
   /** Browser whose login a shared post is retried with when the site refuses an anonymous download (yt-dlp --cookies-from-browser). */
   share_browser?: string
   owner?: string // Settings → Your name: what Opti calls you; read once at startup, so a change waits for a restart
+  home_place?: string // Settings → Home place: the city `fleet weather` answers for, "Columbus, Ohio"
   port: number; key: string; cwd?: string; jarvis_warn_pct?: number; jarvis_max_pct?: number // the two pct fields are ignored since Opti; left so old config files still parse
   anthropic_api_key?: string; opti_credit_usd?: number; opti_stop_usd?: number; opti_warned?: string; opti_stopped?: string // ignored since Opti runs on the Claude subscription; left so old config files still parse
   ai_order?: ('claude' | 'codex' | 'cursor')[] // Settings → AI order: who answers the smart features, first to last

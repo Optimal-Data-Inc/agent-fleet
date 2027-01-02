@@ -63,9 +63,9 @@ export type Hooks = {
 
 // ---------- tools ----------
 
-const FLEET_OK = [/^read( |$)/, /^peek( |$)/, /^mac calendar( |$)/, /^mac reminders$/, /^mac music now$/, /^mac apps$/, /^mac newest \S+$/, /^mac screen$/]
+const FLEET_OK = [/^read( |$)/, /^peek( |$)/, /^mac calendar( |$)/, /^mac reminders$/, /^mac music now$/, /^mac apps$/, /^mac newest \S+$/, /^mac screen$/, /^weather( |$)/] // weather --home also saves which city is home, nothing more
 const LABELS: [RegExp, string][] = [[/^read chat|^peek/, 'reading the agent'], [/^read/, 'checking Fleet'], [/^mac calendar/, 'checking the calendar'], [/^mac reminders/, 'checking reminders'],
-  [/^mac music/, 'checking the music'], [/^mac apps/, 'checking open apps'], [/^mac newest/, 'finding the video'], [/^mac screen/, 'looking at the screen']]
+  [/^mac music/, 'checking the music'], [/^mac apps/, 'checking open apps'], [/^mac newest/, 'finding the video'], [/^mac screen/, 'looking at the screen'], [/^weather/, 'checking the weather']]
 export const CARD_SCHEMA = {
   type: 'object', additionalProperties: false, required: ['kind', 'title'],
   properties: {
@@ -81,7 +81,7 @@ export function tools(h: Hooks, emit: Emit): Tool[] {
   return [
     {
       name: 'fleet',
-      description: `Read-only lookups, as the argv after "fleet": ["read","chat",NAME,N] (an agent's last N messages), ["peek",NAME] (its screen now), ["read","/api/PATH"] (agents in the open project, /api/opti/live for your own helpers, /api/agents/NAME/changes, /api/paused, /api/history, "/api/ideas?list=NAME", /api/lists, /api/usage, /api/roles/NAME), ["read","/api/spend"] (AI cost per day for 30 days: opti, roles, other; a line chart), ["read","/api/opti/routines"] (${OWNER}'s saved routines), ["read","/api/opti/threads"] and ["read","/api/opti/threads/ID"] (past conversations with ${OWNER}), ["mac","calendar","today"|"tomorrow"|"week"|"YYYY-MM-DD"], ["mac","reminders"], ["mac","music","now"], ["mac","apps"], ["mac","newest","@HANDLE"] (a YouTube channel's newest video and its address), ["mac","screen"]. Look before guessing about agents, calendar or music; fetch only what the question needs.`,
+      description: `Read-only lookups, as the argv after "fleet": ["read","chat",NAME,N] (an agent's last N messages), ["peek",NAME] (its screen now), ["read","/api/PATH"] (agents in the open project, /api/opti/live for your own helpers, /api/agents/NAME/changes, /api/paused, /api/history, "/api/ideas?list=NAME", /api/lists, /api/usage, /api/roles/NAME), ["read","/api/spend"] (AI cost per day for 30 days: opti, roles, other; a line chart), ["read","/api/opti/routines"] (${OWNER}'s saved routines), ["read","/api/opti/threads"] and ["read","/api/opti/threads/ID"] (past conversations with ${OWNER}), ["mac","calendar","today"|"tomorrow"|"week"|"YYYY-MM-DD"], ["mac","reminders"], ["mac","music","now"], ["mac","apps"], ["mac","newest","@HANDLE"] (a YouTube channel's newest video and its address), ["mac","screen"], ["weather"] (now, hour by hour for two days, seven days ahead, at ${OWNER}'s home place) and ["weather","CITY, STATE"] (the same anywhere else): use it for every weather question, never a web search or work. If it says no home place is set, ask which city they're in once, then ["weather","--home","CITY, STATE"] saves it and answers; the same when they say they've moved. Look before guessing about agents, calendar or music; fetch only what the question needs.`,
       inputSchema: { type: 'object', properties: { argv: { type: 'array', items: { type: 'string' } } }, required: ['argv'] },
       run: async ({ argv }: { argv: string[] }) => {
         const cmd = argv.join(' ')
@@ -152,7 +152,9 @@ Write email drafts in ${OWNER}'s voice: short, plain, friendly.`
 
 // out loud, silence while a slow tool runs sounds like nobody is there
 export const VOICE_SYSTEM = SYSTEM.replace(', never narrate what you are about to do.',
-  `. Before a tool that may take more than a few seconds (work, project, a web search, music by name), say one short line first, such as "Looking that up, give me a minute"; otherwise don't narrate.`) + `
+  `. Before a tool that may take more than a few seconds (work, project, a web search, music by name), say one short line first, such as "Looking that up, give me a minute"; otherwise don't narrate. The weather lookup is quick, so it needs no such line.`) + `
+
+A weather question gets the number or the yes or no they asked for, first and in one sentence ("At six it'll be 68 and clear"), never the forecast read out.
 
 When your previous reply was cut off (it ends in "(cut off)"), ${OWNER} talked over you: the new message continues what they were saying, so answer both together as one request, unless they plainly changed the subject or told you to stop.
 

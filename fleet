@@ -39,6 +39,7 @@ DASHBOARD
   fleet dash             open the dashboard in your browser
   fleet dash app         open it in Safari to add to your Dock as a Mac app
   fleet mac …            what Opti can do on this Mac: music, calendar, reminders, draft, apps, open, url, newest, show, window, screen
+  fleet weather [PLACE]  the forecast there, or at your home place (--home PLACE sets it), from open-meteo.com
   fleet ask TEXT         ask Opti (the dashboard's assistant) from any terminal or script
   fleet dash siri [FILE] make the "Hey Siri, Opti" shortcut for your iPhone (default ~/Desktop/Opti.shortcut)
   fleet dash share [FILE] make the "Save to Fleet" share-sheet shortcut: share a reel or link from any app; it lands in Shared, broken down
@@ -1063,6 +1064,56 @@ def remember(args):
     print(f'Remembered{f" ({section})" if section else ""}.')
 
 
+# WMO weather codes, as Open-Meteo documents them
+SKY = {0: 'clear', 1: 'mostly clear', 2: 'partly cloudy', 3: 'overcast', 45: 'fog', 48: 'freezing fog', 51: 'light drizzle', 53: 'drizzle', 55: 'heavy drizzle', 56: 'light freezing drizzle',
+       57: 'freezing drizzle', 61: 'light rain', 63: 'rain', 65: 'heavy rain', 66: 'light freezing rain', 67: 'freezing rain', 71: 'light snow', 73: 'snow', 75: 'heavy snow', 77: 'snow grains',
+       80: 'light showers', 81: 'showers', 82: 'violent showers', 85: 'light snow showers', 86: 'heavy snow showers', 95: 'thunderstorms', 96: 'thunderstorms, some hail', 97: 'heavy thunderstorms', 99: 'thunderstorms, heavy hail'}
+
+
+def weather(args):
+    """fleet weather [PLACE…] | --home PLACE…   Open-Meteo gets the place name, then its coordinates to two decimals; nothing else."""
+    import datetime, zoneinfo
+    home = args[:1] == ['--home']
+    place = ' '.join(args[1:] if home else args).strip() or ('' if home else config().get('home_place', ''))
+    if not place:
+        sys.exit('No home place is set. Ask which city they are in, then run: fleet weather --home CITY, STATE')
+
+    def get(host, path, **q):
+        try:
+            with urllib.request.urlopen(f'https://{host}.open-meteo.com/v1/{path}?{urllib.parse.urlencode(q)}', timeout=5) as r:
+                return json.loads(r.read())
+        except (OSError, ValueError) as e:
+            sys.exit(f"The weather service didn't answer ({e}).")
+    found = get('geocoding-api', 'search', name=place, count=1).get('results')
+    if not found:
+        sys.exit(f'No place called {place} found. Try CITY, STATE.')
+    at = found[0]
+    label = ', '.join(filter(None, [at['name'], at.get('admin1') or at.get('country')]))
+    if home:
+        try:
+            api('PATCH', '/api/settings', {'home_place': label})
+        except OSError as e:
+            sys.exit(f"Couldn't save the home place: the dashboard is not answering ({e}).")
+        print(f'Saved {label} as the home place.')
+    # 48 hours, so "six tomorrow" is there whenever it is asked
+    f = get('api', 'forecast', latitude=round(at['latitude'], 2), longitude=round(at['longitude'], 2), timezone='auto', timeformat='unixtime', forecast_hours=48, forecast_days=7,
+            temperature_unit='fahrenheit', wind_speed_unit='mph', current='temperature_2m,apparent_temperature,weather_code,wind_speed_10m',
+            hourly='temperature_2m,precipitation_probability,weather_code', daily='temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code')
+    now, hours, days, tz = f['current'], f['hourly'], f['daily'], zoneinfo.ZoneInfo(f['timezone'])
+    n = lambda v: '?' if v is None else round(v)
+    sky = lambda code: SKY.get(code, 'unknown')
+    local = lambda t, how: datetime.datetime.fromtimestamp(t, tz).strftime(how)
+    print(f"{label}, local time\nNow ({local(now['time'], '%a %-I:%M %p')}): {n(now['temperature_2m'])}°F, feels like {n(now['apparent_temperature'])}, {sky(now['weather_code'])}, "
+          f"wind {n(now['wind_speed_10m'])} mph, rain {n(hours['precipitation_probability'][0])}%\nHour by hour:")
+    for t, temp, rain, code in zip(hours['time'], hours['temperature_2m'], hours['precipitation_probability'], hours['weather_code']):
+        print(f"{local(t, '%a %-I %p')}: {n(temp)}°F, rain {n(rain)}%, {sky(code)}")
+    print('By day:')
+    for t, high, low, rain, code in zip(days['time'], days['temperature_2m_max'], days['temperature_2m_min'], days['precipitation_probability_max'], days['weather_code']):
+        # midnight by today's offset, even past a clock change: the zone's own would name the day before
+        day = datetime.datetime.fromtimestamp(t + f['utc_offset_seconds'], datetime.timezone.utc)
+        print(f"{day.strftime('%a %b %-d')}: high {n(high)}, low {n(low)}, rain {n(rain)}%, {sky(code)}")
+
+
 def ask(text):
     """Ask the dashboard's Opti from a terminal or another assistant (Atticus, Siri via Shortcuts)."""
     try:
@@ -1681,13 +1732,13 @@ def selftest():
         if url not in feeds:
             raise OSError('404')
         return io.BytesIO(feeds[url])
-    real = subprocess.run, urllib.request.urlopen, globals()['osa']
-    def said(*argv):
+    real = subprocess.run, urllib.request.urlopen, globals()['osa'], config, api
+    def said(*argv, run=mac):
         ran.clear()
         buf = io.StringIO()
         try:
             with contextlib.redirect_stdout(buf):
-                mac(list(argv))
+                run(list(argv))
         except SystemExit as e:
             return f'refused: {e}'
         return buf.getvalue().strip()
@@ -1715,8 +1766,38 @@ def selftest():
         feeds['https://www.youtube.com/feeds/videos.xml?playlist_id=UULF' + 'a' * 22] = entry % (b'Video', b'Old')
         assert said('newest', 'lud').startswith('“Video”') and said('newest', uid).startswith('“Video”')
         assert said('newest', '@nobody') == 'refused: No YouTube channel found at @nobody.'
+
+        # fleet weather: what is asked of the service, and what it prints across a clock change
+        globals()['config'] = lambda: {'home_place': 'Columbus, Ohio'}
+        globals()['api'] = lambda *a: ran.append(a)
+        asked, spring = [], 1805000400  # 2027-03-14 00:00 EST; clocks go forward at 2
+        reply = {'search': {'results': [{'name': 'Columbus', 'admin1': 'Ohio', 'country': 'United States', 'latitude': 39.96118, 'longitude': -82.99879}]},
+                 'forecast': {'timezone': 'America/New_York', 'utc_offset_seconds': -18000,
+                              'current': {'time': spring, 'temperature_2m': 40.4, 'apparent_temperature': 35.6, 'weather_code': 3, 'wind_speed_10m': 7.5},
+                              'hourly': {'time': [spring, spring + 7200], 'temperature_2m': [40.4, 39], 'precipitation_probability': [10, None], 'weather_code': [3, 61]},
+                              'daily': {'time': [spring, spring + 86400], 'temperature_2m_max': [50, 55.2], 'temperature_2m_min': [30, 31], 'precipitation_probability_max': [80, 0], 'weather_code': [61, 0]}}}
+        def fetch(url, timeout=0):
+            u = urllib.parse.urlsplit(url)
+            asked.append((u.netloc, dict(urllib.parse.parse_qsl(u.query))))
+            return io.BytesIO(json.dumps(reply[u.path.split('/')[-1]]).encode())
+        urllib.request.urlopen = fetch
+        want = ('Columbus, Ohio, local time\nNow (Sun 12:00 AM): 40°F, feels like 36, overcast, wind 8 mph, rain 10%\nHour by hour:\nSun 12 AM: 40°F, rain 10%, overcast\nSun 3 AM: 39°F, rain ?%, light rain\n'
+                'By day:\nSun Mar 14: high 50, low 30, rain 80%, light rain\nMon Mar 15: high 55, low 31, rain 0%, clear')
+        assert said(run=weather) == want, said(run=weather)
+        assert asked[0] == ('geocoding-api.open-meteo.com', {'name': 'Columbus, Ohio', 'count': '1'})
+        assert asked[1][0] == 'api.open-meteo.com' and (asked[1][1]['latitude'], asked[1][1]['longitude']) == ('39.96', '-83.0')
+        assert said('a&b=c#', 'd', run=weather) and asked[-2][1]['name'] == 'a&b=c# d' and not ran
+        assert said('--home', 'columbus', run=weather).startswith('Saved Columbus, Ohio as') and ran == [('PATCH', '/api/settings', {'home_place': 'Columbus, Ohio'})]
+        reply['search'] = {}
+        assert said('Nowhere', run=weather) == 'refused: No place called Nowhere found. Try CITY, STATE.'
+        globals()['config'] = dict
+        assert said(run=weather).startswith('refused: No home place is set.') and said('--home', run=weather).startswith('refused: No home place')
+        def fetch(url, timeout=0):
+            raise OSError('timed out')
+        urllib.request.urlopen = fetch
+        assert said('Columbus', run=weather) == "refused: The weather service didn't answer (timed out)."
     finally:
-        subprocess.run, urllib.request.urlopen, globals()['osa'] = real
+        subprocess.run, urllib.request.urlopen, globals()['osa'], globals()['config'], globals()['api'] = real
 
     # launch argv for every tool
     assert launch_argv('claude', 'hi there', 'opus', 'high') == ['claude', '--model', 'opus', '--effort', 'high', 'hi there']
@@ -1955,6 +2036,8 @@ def main(args):
         return adopt(int(rest[0]), names[0] if names else None, force='--force' in rest)
     if cmd == 'ask' and rest:
         return ask(' '.join(rest))
+    if cmd == 'weather':
+        return weather(rest)
     if cmd == 'memory' and not rest:
         return memory()
     if cmd == 'remember' and rest:

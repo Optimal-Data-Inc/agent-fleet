@@ -1359,7 +1359,7 @@ const routes: [string, RegExp, Route][] = [
   ['GET', /^\/api\/alerts$/, async req => alertsSince(Number(new URL(req.url ?? '', 'http://x').searchParams.get('since')) || 0)],
   ['GET', /^\/api\/settings$/, async () => {
     const { key, port, anthropic_api_key, jarvis_warn_pct, jarvis_max_pct, voice_engine, voice, voice_speed, ...rest } = config
-    return { ...rest, owner: config.owner ?? '', cwd: config.cwd ?? '', ai_order: aiOrder(), ai_out: aiStatus(), ai_model: config.ai_model ?? 'sonnet',
+    return { ...rest, owner: config.owner ?? '', home_place: config.home_place ?? '', cwd: config.cwd ?? '', ai_order: aiOrder(), ai_out: aiStatus(), ai_model: config.ai_model ?? 'sonnet',
       // shortcut: unused since Opti moved to the subscription; app builds up to 331 can't read their settings without them. Drop once the phone is past it
       opti_credit_usd: 100, opti_stop_usd: 150, anthropic_api_key_set: false,
       ...macSettings(),
@@ -1374,6 +1374,7 @@ const routes: [string, RegExp, Route][] = [
     }
     if (typeof b.owner === 'string') patch.owner = str(b.owner, 60).trim() || undefined
     if (Array.isArray(b.ai_order) && b.ai_order.every((p: unknown) => PROVIDERS.includes(p as any)) && new Set(b.ai_order).size === b.ai_order.length) patch.ai_order = b.ai_order
+    if (typeof b.home_place === 'string') patch.home_place = str(b.home_place, 100).trim() || undefined
     if (['sonnet', 'haiku', 'opus'].includes(b.ai_model)) patch.ai_model = b.ai_model
     const macMin = { mac_tap_ms: 100, mac_pause_ms: 500, mac_silence_ms: 1000, mac_think_ms: 0, mac_followup_ms: 2000 } // a 0 ms pause would end every turn at once
     for (const k of Object.keys(MAC_DEFAULTS) as (keyof typeof MAC_DEFAULTS)[]) if (Number.isInteger(b[k]) && b[k] >= macMin[k] && b[k] <= 60_000) patch[k] = b[k]

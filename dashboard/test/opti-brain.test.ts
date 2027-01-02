@@ -49,12 +49,16 @@ describe('tools', () => {
     expect(await t.run({ argv: ['read', 'chat', 'checkout', '5'] })).toBe('ok')
     expect(await t.run({ argv: ['mac', 'calendar', 'today'] })).toBe('ok')
     expect(await t.run({ argv: ['mac', 'newest', '@ludwig'] })).toBe('ok')
-    expect(calls).toEqual([['read', 'chat', 'checkout', '5'], ['mac', 'calendar', 'today'], ['mac', 'newest', '@ludwig']])
+    expect(await t.run({ argv: ['weather'] })).toBe('ok')
+    expect(await t.run({ argv: ['weather', 'Columbus, Ohio'] })).toBe('ok')
+    expect(await t.run({ argv: ['weatherman'] })).toMatch(/not allowed/)
+    expect(calls).toEqual([['read', 'chat', 'checkout', '5'], ['mac', 'calendar', 'today'], ['mac', 'newest', '@ludwig'], ['weather'], ['weather', 'Columbus, Ohio']])
   })
   it('fleet says what it is doing', async () => {
     const events: Event[] = []
     await tool('fleet', noop, e => events.push(e)).run({ argv: ['mac', 'calendar', 'today'] })
-    expect(events).toEqual([{ type: 'working', tool: 'fleet', label: 'checking the calendar' }])
+    await tool('fleet', noop, e => events.push(e)).run({ argv: ['weather', 'Columbus, Ohio'] })
+    expect(events.map(e => e.type === 'working' && e.label)).toEqual(['checking the calendar', 'checking the weather'])
   })
   it('do reports whether it ran or is waiting', async () => {
     const ran = tool('do', { ...noop, act: async () => ({ ran: true, result: 'added “x”' }) })

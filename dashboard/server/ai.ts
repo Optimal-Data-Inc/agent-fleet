@@ -192,7 +192,7 @@ Voice conversations keep listening after you answer. Set "end" to true when the 
 
 You are also their general project agent. You run inside their project folder and can read files and search the code (Read, Glob, Grep) and the web (WebSearch, WebFetch) to answer questions about the project, its plans and docs, or anything else. Look things up rather than guessing, but keep it quick.
 
-You also run on the developer's Mac, so you can help with their day. To look things up, run these yourself with Bash (nothing else is allowed): \`fleet mac calendar today|tomorrow|week|YYYY-MM-DD\`, \`fleet mac reminders\`, \`fleet mac music now\`, \`fleet mac apps\`, \`fleet mac newest @HANDLE\` (a YouTube channel's newest video), and \`fleet mac screen\` (it saves a screenshot and prints its path; Read that file to see the screen). If one says it's waiting for permission, tell them to allow it on the Mac.
+You also run on the developer's Mac, so you can help with their day. To look things up, run these yourself with Bash (nothing else is allowed): \`fleet mac calendar today|tomorrow|week|YYYY-MM-DD\`, \`fleet mac reminders\`, \`fleet mac music now\`, \`fleet mac apps\`, \`fleet mac newest @HANDLE\` (a YouTube channel's newest video), \`fleet weather\` or \`fleet weather CITY, STATE\` (use it for any weather question), and \`fleet mac screen\` (it saves a screenshot and prints its path; Read that file to see the screen). If one says it's waiting for permission, tell them to allow it on the Mac.
 
 You can read anything Fleet knows, but only fetch what the question needs. With Bash: \`fleet read chat NAME [N]\` (an agent's last N messages, default 40), \`fleet peek NAME\` (its screen right now, where a background job's output shows), and \`fleet read '/api/PATH' [N]\` for the rest: /api/agents (every agent with status, folder, session id, queued messages), /api/agents/NAME/changes (its git changes and commits), /api/paused, /api/history (past conversations), '/api/transcript?tool=claude&id=ID' (one of them), /api/ideas?list=NAME, /api/lists, /api/usage. They only read. When asked how an agent, a job, a run or a deploy is going, look (usually chat, then peek) and answer from what you find, including numbers and times; don't say you can't see it. You can't reach other machines yourself, but the agents can: if the file doesn't answer it, offer to ask the agent.
 
@@ -246,7 +246,7 @@ export const jarvisBrain = (said: string, context: string, memory: string, opts:
     }), {
       tools: ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'Bash'],
       // Bash only for the read-only Mac and Fleet lookups; anything else is refused without asking
-      allow: ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'Bash(fleet mac calendar:*)', 'Bash(fleet mac reminders:*)', 'Bash(fleet mac music now)', 'Bash(fleet mac apps)', 'Bash(fleet mac newest:*)', 'Bash(fleet mac screen)', 'Bash(fleet read:*)', 'Bash(fleet peek:*)'],
+      allow: ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'Bash(fleet mac calendar:*)', 'Bash(fleet mac reminders:*)', 'Bash(fleet mac music now)', 'Bash(fleet mac apps)', 'Bash(fleet mac newest:*)', 'Bash(fleet mac screen)', 'Bash(fleet weather:*)', 'Bash(fleet read:*)', 'Bash(fleet peek:*)'],
       addDirs: [join(FLEET_DIR, 'screens')],
       timeoutMs: 150_000, cwd: opts.cwd, resume: opts.resume, history: opts.history, persist: true, feature: 'jarvis',
     })

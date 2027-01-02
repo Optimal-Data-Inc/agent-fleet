@@ -153,6 +153,12 @@ export function SettingsPage({ section, usage, push, onBack, onError }: { sectio
           </form>
         </Section>
 
+        <Section title="Home place" hint="The city Opti gives the weather for when you don't name one, such as “Columbus, Ohio”. Only the city and its rough coordinates go to the weather service, open-meteo.com.">
+          <div className="form-row">
+            <label>City, state<input key={s.home_place} defaultValue={s.home_place} maxLength={100} onBlur={e => { if (e.target.value.trim() !== s.home_place) save({ home_place: e.target.value.trim() }) }} /></label>
+          </div>
+        </Section>
+
         <Section title="Opti out loud" hint="Her voice is made on your Mac and played on whichever device you're using.">
           <div className="set-row">
             <label className="check"><input type="checkbox" checked={talk} onChange={e => { setTalk(e.target.checked); spokenReplies.set(e.target.checked) }} />Speak replies</label>

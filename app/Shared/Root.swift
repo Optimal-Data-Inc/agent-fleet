@@ -234,6 +234,7 @@ struct SettingsView: View {
     @Environment(Fleet.self) private var fleet
     @State private var s: Remote?
     @State private var cwd = ""
+    @State private var homePlace = ""
     @State private var docsFolders = ""
     @State private var docsSkip = ""
     @State private var updates: Updates?
@@ -245,6 +246,7 @@ struct SettingsView: View {
         var cwd: String; var aiModel: String; let docsFolders: [String]; let docsSkip: [String]; let docsMissing: [String]
         let aiOrder: [String]?; let aiOut: [String: Out?]?
         let macTapMs: Double?; let macPauseMs: Double?; let macThinkMs: Double?; let macSilenceMs: Double?; let macFollowupMs: Double?; let macWake: Bool?; let macRead: Bool?
+        let homePlace: String?
     }
     static let providers = [("claude", "Claude"), ("codex", "Codex"), ("cursor", "Cursor")]
     static let abilities = [("calendar", "Calendar", "“What’s on tomorrow?”, and events you approve"), ("reminders", "Reminders", "“What reminders do I have?”, and ones you approve"),
@@ -270,7 +272,7 @@ struct SettingsView: View {
     }
     private func load() async {
         guard let client = fleet.client else { return }
-        if let r: Remote = try? await client.get("/api/settings") { s = r; cwd = r.cwd; docsFolders = r.docsFolders.joined(separator: "\n"); docsSkip = r.docsSkip.joined(separator: "\n") }
+        if let r: Remote = try? await client.get("/api/settings") { s = r; cwd = r.cwd; homePlace = r.homePlace ?? ""; docsFolders = r.docsFolders.joined(separator: "\n"); docsSkip = r.docsSkip.joined(separator: "\n") }
         updates = try? await client.get("/api/updates")
     }
     private func lines(_ t: String) -> [String] { t.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
@@ -300,6 +302,9 @@ struct SettingsView: View {
                     Button("Save docs folders") { save(["docs_folders": lines(docsFolders), "docs_skip": lines(docsSkip)], "Docs folders") }
                     if !s.docsMissing.isEmpty { Text("Missing: \(s.docsMissing.joined(separator: ", "))").font(.footnote).foregroundStyle(Color.fleetAmber) }
                 } header: { Text("Docs folders") }
+            }
+            if s?.homePlace != nil {
+                Section { FormField("Home place", text: $homePlace).onSubmit { save(["home_place": homePlace], "Home place") } } footer: { Text("The city Opti gives the weather for when you don’t name one, such as “Columbus, Ohio”. Only the city and its rough coordinates go to the weather service, open-meteo.com.") }
             }
             if let s, let order = s.aiOrder {
                 Section {
