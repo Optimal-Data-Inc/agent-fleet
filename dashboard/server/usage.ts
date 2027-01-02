@@ -90,11 +90,12 @@ function refreshModelWeeks() {
   inBackground('claude', ['-p', '/usage', '--no-session-persistence', '--setting-sources', 'project'], cwd, noteUsageText)
 }
 
-function modelWeeks(): Window[] {
+// a model week without a reset time of its own is assumed to reset with the main week
+function modelWeeks(weekReset: number | null): Window[] {
   refreshModelWeeks()
   const d = json(MODEL_FILE)
   return Object.entries<ModelWeek>(d?.models ?? {}).map(([name, m]) => {
-    const w = win(`${name} · Week`, m.pct, m.resets_at)!
+    const w = win(`${name} · Week`, m.pct, m.resets_at ?? weekReset)!
     paceWeek(w, m.day.date === today() ? m.day.start : null)
     return w
   })
@@ -106,7 +107,9 @@ function claude(): Usage {
   const week = win('Week', rl?.seven_day?.used_percentage, rl?.seven_day?.resets_at)
   // day.start: the weekly % at the status line's first reading today; none yet = now
   if (week) paceWeek(week, d.day?.date === today() ? d.day.start : null)
-  const windows = [win('5 hours', rl?.five_hour?.used_percentage, rl?.five_hour?.resets_at), week, ...modelWeeks()].filter(Boolean) as Window[]
+  // a passed (stale) reset would zero the model's percentage, so only lend a future one
+  const weekReset = week?.resets_at && week.resets_at * 1000 > Date.now() ? week.resets_at : null
+  const windows = [win('5 hours', rl?.five_hour?.used_percentage, rl?.five_hour?.resets_at), week, ...modelWeeks(weekReset)].filter(Boolean) as Window[]
   return { tool: 'claude', windows, updated: d?.at ? d.at * 1000 : null, note: windows.length ? undefined : 'shows up after Claude Code runs once' }
 }
 

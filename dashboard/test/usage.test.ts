@@ -56,6 +56,21 @@ it('adds a paced weekly meter per model from /usage (e.g. Fable), keeping the da
   vi.useRealTimers()
 })
 
+it('paces a model week with no reset time against the main week\'s reset, unless that one is stale', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(2026, 10, 19, 12))
+  const now = Date.now() / 1000
+  const main = (resets: number) => writeFileSync(join(process.env.FLEET_DIR!, 'claude-usage.json'),
+    JSON.stringify({ rate_limits: { seven_day: { used_percentage: 30, resets_at: resets } }, at: now }))
+  const fable = async () => (await usage())[0].windows.find(w => w.label === 'Fable · Week')!
+  noteUsageText('Current week (Fable): 40% used\n')
+  main(now + 3.5 * 86400)
+  expect(await fable()).toMatchObject({ pct: 40, resets_at: now + 3.5 * 86400, pace: 50, today: expect.any(Number), budget: expect.any(Number) })
+  main(now - 60)
+  expect(await fable()).toMatchObject({ pct: 40, resets_at: null })
+  vi.useRealTimers()
+})
+
 it('reads /usage reset times in local time, rolling into next year near New Year', () => {
   expect(parseReset('Nov 25 at 9pm (America/New_York)', new Date(2026, 10, 19))).toBe(new Date(2026, 10, 25, 21).getTime() / 1000)
   expect(parseReset('Dec 1 at 10:30am', new Date(2026, 10, 30))).toBe(new Date(2026, 11, 1, 10, 30).getTime() / 1000)
