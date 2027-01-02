@@ -185,6 +185,18 @@ describe('a message to an agent, out loud', () => {
     await turn('send')
     expect(fake.typed).toHaveLength(1)
   })
+  it("Opti.app's next conversation offers what its last one left, said goodbye or not", async () => {
+    id = L.voiceThread().id
+    await turn('tell checkout hi')
+    db.exec(`UPDATE opti_drafts SET at = at - 3600000; UPDATE jarvis_threads SET updated_at = updated_at - 3600 WHERE id = ${id}`)
+    const was = id
+    id = L.voiceThread().id
+    expect(id).not.toBe(was)
+    optiDeps.brain = async o => { o.emit({ type: 'text', text: 'Sunny.' }); return { text: 'Sunny.', usd: 0 } }
+    expect((await turn("what's the weather")).text).toBe("Sunny.\nThere's still a draft for checkout. Say send, or scratch that.")
+    await turn('send')
+    expect(fake.typed).toEqual([['checkout', expect.stringContaining('Tidy: hi')]])
+  })
   it('one from long ago is shown again before a send word counts', async () => {
     await turn('tell checkout hi')
     db.exec('UPDATE opti_drafts SET at = at - 3600000')

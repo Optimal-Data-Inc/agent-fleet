@@ -6,7 +6,8 @@ import { describe, expect, it } from 'vitest'
 
 process.env.FLEET_DIR = mkdtempSync(join(tmpdir(), 'fleet-jarvis-'))
 writeFileSync(join(process.env.FLEET_DIR, 'config.json'), JSON.stringify({ port: 1, key: 'k', owner: 'Will' }))
-const { isGoodbye, instant, findAgent, summary, remember, memory, forget, readMemory, setMemory, SECTIONS, approvalWord, threadFor, newThread, addMessage, threads, messages, propose, pendingProposals, settleProposal, summarize, wantsRanking, needsApproval, needsTap, macArgv, instantMac, musicWords, several, instantScreen, screenPath, history, addTurns, setMusicPaused, thread, deleteThread } = await import('../server/opti-local.ts')
+const { db } = await import('../server/store.ts')
+const { isGoodbye, instant, findAgent, summary, remember, memory, forget, readMemory, setMemory, SECTIONS, approvalWord, threadFor, voiceThread, newThread, addMessage, threads, messages, propose, pendingProposals, settleProposal, summarize, wantsRanking, needsApproval, needsTap, macArgv, instantMac, musicWords, several, instantScreen, screenPath, history, addTurns, setMusicPaused, thread, deleteThread } = await import('../server/opti-local.ts')
 
 const agent = (name: string, extra: object = {}) => ({
   name, controllable: true, tool: 'claude', pid: 1, cwd: '', task: '', age_s: 1, session_id: '', status: 'working', status_since: 0,
@@ -90,6 +91,22 @@ describe('conversations and approvals', () => {
     expect(t2.id).not.toBe(t1.id)
     expect(threadFor(t1.id).id).toBe(t1.id)
     expect(messages(t1.id)).toHaveLength(1)
+  })
+  it('Opti.app carries on its own conversation for half an hour, and nothing typed lands in it', () => {
+    const typed = threadFor()
+    addMessage(typed, 'you', 'a long typed chat')
+    const v = voiceThread()
+    expect(v.id).not.toBe(typed.id)
+    addMessage(v, 'you', "what's the weather")
+    const ago = (s: number, id: number) => db.prepare('UPDATE jarvis_threads SET updated_at = ? WHERE id = ?').run(Math.floor(Date.now() / 1000) - s, id)
+    ago(-60, v.id) // the newest of all, and still not the one typing picks up
+    expect(threadFor().id).not.toBe(v.id)
+    ago(29 * 60, v.id)
+    expect(voiceThread().id).toBe(v.id)
+    ago(30 * 60, v.id)
+    const next = voiceThread()
+    expect([v.id, typed.id]).not.toContain(next.id)
+    expect(voiceThread().id).toBe(next.id)
   })
   it('agent changes wait for a yes', () => {
     const t = newThread()

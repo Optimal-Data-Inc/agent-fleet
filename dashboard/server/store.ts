@@ -86,6 +86,8 @@ if (!listCols.has('section')) db.exec('ALTER TABLE lists ADD COLUMN section TEXT
 // the sub-projects a list was made for (ids, JSON): it shows there even when empty
 if (!listCols.has('subs')) db.exec("ALTER TABLE lists ADD COLUMN subs TEXT NOT NULL DEFAULT '[]'")
 if (!(db.prepare('PRAGMA table_info(paused)').all() as { name: string }[]).some(c => c.name === 'resume_at')) db.exec('ALTER TABLE paused ADD COLUMN resume_at INTEGER')
+// voice: a conversation held through Opti.app, which has threads of its own
+if (!(db.prepare('PRAGMA table_info(jarvis_threads)').all() as { name: string }[]).some(c => c.name === 'voice')) db.exec('ALTER TABLE jarvis_threads ADD COLUMN voice INTEGER NOT NULL DEFAULT 0')
 if (!(db.prepare('PRAGMA table_info(jarvis_threads)').all() as { name: string }[]).some(c => c.name === 'music_paused')) db.exec('ALTER TABLE jarvis_threads ADD COLUMN music_paused INTEGER NOT NULL DEFAULT 0')
 /** A copy of the whole database once a day, last 30 kept, in ~/.fleet/backups. `fleet restore` brings ideas back from one. */
 export function dailyBackup() {

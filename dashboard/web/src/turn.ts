@@ -44,7 +44,8 @@ export async function* events(res: Response): AsyncGenerator<Event> {
 /** The cards on screen after one more event: new, updated in place, or taken away. */
 export const putCard = (cards: Record<string, Card>, key: string, card: Card) => { const { [key]: _, ...rest } = cards; return card.gone ? rest : { ...cards, [key]: card } }
 
-export type TurnOpts = { threadId?: number | null; device: 'phone' | 'web' | 'mac'; voice?: boolean; interrupts?: boolean; followup?: boolean; speak?: boolean }
+/** threadId 'voice': the server picks Opti.app's own conversation, never a typed one. */
+export type TurnOpts = { threadId?: number | 'voice' | null; device: 'phone' | 'web' | 'mac'; voice?: boolean; interrupts?: boolean; followup?: boolean; speak?: boolean }
 export type TurnHandlers = {
   start?: (threadId: number) => void
   text?: (delta: string) => void

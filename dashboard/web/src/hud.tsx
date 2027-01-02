@@ -68,7 +68,7 @@ export function Hud() {
     setYou(turn.current[0].text); setLive(false); if (!followup) setReply(''); setWork(null); showNote(''); setProposals(x => x.filter(p => p.state === 'pending'))
     player.onQuiet = () => { if (!ac.signal.aborted) post('quiet') }
     try {
-      await runTurn(text, { threadId: thread.current, device: 'mac', voice: true, interrupts, followup: !!followup }, {
+      await runTurn(text, { threadId: 'voice', device: 'mac', voice: true, interrupts, followup: !!followup }, {
         start: id => { thread.current = id; judging.current = false; setReply(''); post('start', { thread: id }) },
         text: t => { setWork(null); setReply(r => r + t) },
         working: l => setWork(w => ({ label: l, since: w?.since ?? Date.now() })),
@@ -95,7 +95,7 @@ export function Hud() {
   const interrupt = () => { stop(); cutIn.current = true; if (turn.current[1]) turn.current[1].cut = !answered.current }
   // Cancel on the working card: the same as talking over Opti, plus a note. Agents already asked to do something keep going.
   const cancel = () => { stop(); showNote('Stopped. Anything Opti already asked an agent to do keeps going.'); post('idle') }
-  // music comes back; the thread stays for follow-ups (the server starts a fresh one after its 2 h idle rule)
+  // music comes back; the thread stays for follow-ups (the server starts a fresh one once it is half an hour old)
   const end = () => { stop(); cutIn.current = false; if (thread.current) api.post('/api/opti/end', { thread_id: thread.current }).catch(() => {}) }
   const listen = () => { turn.current = []; judging.current = false; cutIn.current = false; setYou(''); setReply(''); setWork(null); showNote(''); setLive(true) }
   // a card answered by voice ("yes") or in another window stops showing Approve/No

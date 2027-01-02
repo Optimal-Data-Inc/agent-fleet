@@ -445,6 +445,8 @@ const DEVICE: Record<string, string> = {
   routine: '\nNobody is listening: this is a scheduled routine and the reply is pushed as a message they read later. Cards are not kept, so put everything in words.',
 }
 
+const VOICE_THREAD = `\nThis spoken conversation is separate from the ones ${OWNER} types to you: when they refer to something from there, find it with fleet ["read","/api/opti/threads"] and then ["read","/api/opti/threads/ID"].`
+
 // the saved reply is whole when they talked over the end of it, so only the client knows it wasn't all heard
 const CUT_IN = `\n${OWNER} cut in before hearing all of your last reply: what they say now continues or redirects what they were saying, so answer it together with their message before it.`
 // the same for a follow-up, which she still has to judge
@@ -844,7 +846,7 @@ async function takeTurn(t: L.Thread, said: string, opts: OptiOpts, emit: O.Emit,
   if (first && opts.voice && !opts.followup) fleet(['mac', 'music', 'now']).then(async now => { if (/^playing/i.test(now)) { await fleet(['mac', 'music', 'pause']); L.setMusicPaused(t.id, true) } }).catch(() => {})
 
   const project = config.cwd && existsSync(config.cwd) ? config.cwd : homedir()
-  const context = jarvisContext() + (DEVICE[opts.device ?? ''] ?? '') + (opts.voice && opts.interrupts ? (opts.followup ? CUT_IN_MAYBE : CUT_IN) : '')
+  const context = jarvisContext() + (DEVICE[opts.device ?? ''] ?? '') + (t.voice ? VOICE_THREAD : '') + (opts.voice && opts.interrupts ? (opts.followup ? CUT_IN_MAYBE : CUT_IN) : '')
     + (desk ? F.pending(t.id).map(d => `\nA draft to ${d.agent} is waiting for ${OWNER}'s send word: “${d.text || d.raw.join(' ')}”. More words for it: reply to ${d.agent} with just those.`).join('') : '')
   const hooks: O.Hooks = {
     fleet: async argv => {
@@ -1372,9 +1374,9 @@ const routes: [string, RegExp, Route][] = [
       if (b.cwd && (!existsSync(b.cwd) || !statSync(b.cwd).isDirectory())) throw new HttpError(400, `no such folder: ${b.cwd}`)
       patch.cwd = b.cwd || undefined
     }
+    if (typeof b.home_place === 'string') patch.home_place = str(b.home_place, 100).trim() || undefined
     if (typeof b.owner === 'string') patch.owner = str(b.owner, 60).trim() || undefined
     if (Array.isArray(b.ai_order) && b.ai_order.every((p: unknown) => PROVIDERS.includes(p as any)) && new Set(b.ai_order).size === b.ai_order.length) patch.ai_order = b.ai_order
-    if (typeof b.home_place === 'string') patch.home_place = str(b.home_place, 100).trim() || undefined
     if (['sonnet', 'haiku', 'opus'].includes(b.ai_model)) patch.ai_model = b.ai_model
     const macMin = { mac_tap_ms: 100, mac_pause_ms: 500, mac_silence_ms: 1000, mac_think_ms: 0, mac_followup_ms: 2000 } // a 0 ms pause would end every turn at once
     for (const k of Object.keys(MAC_DEFAULTS) as (keyof typeof MAC_DEFAULTS)[]) if (Number.isInteger(b[k]) && b[k] >= macMin[k] && b[k] <= 60_000) patch[k] = b[k]
@@ -1444,6 +1446,7 @@ const routes: [string, RegExp, Route][] = [
     const f = typeof b.thread_id === 'number' ? F.flow(b.thread_id) : undefined
     if (!f) throw new HttpError(409, 'Flow is not open in that conversation')
     const agent = await flowTo(b.thread_id, f, b.move)
+    L.touchThread(b.thread_id)
     const a = flowAgents().find(x => x.name === agent)
     return { agent, left: agent ? F.left(f, flowAgents()).length : 0, card: a ? flowCard(a, await agentWords(a)) : null }
   }],
@@ -1966,9 +1969,9 @@ export const server = createServer(async (req, res) => {
     // Opti's turn as a stream: text as it's written, each sentence's audio as it's made, cards, and a final done
     if (url.pathname === '/api/opti/turn' && req.method === 'POST') {
       const b = await body(req)
-      const voice = b.voice === true, asked = typeof b.thread_id === 'number' ? b.thread_id : undefined
       const said = str(b.text, Infinity).trim() // one that is too long gets told so in her reply
       if (!said) throw new HttpError(400, "didn't catch that")
+      const voice = b.voice === true, asked = b.thread_id === 'voice' ? L.voiceThread().id : typeof b.thread_id === 'number' ? b.thread_id : undefined // 'voice': Opti.app, whichever of its own is current
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' })
       res.flushHeaders()
       const ac = new AbortController(), { promise: over, resolve: saved } = Promise.withResolvers<void>(), live = { ac, over }

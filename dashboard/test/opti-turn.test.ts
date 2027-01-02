@@ -142,6 +142,18 @@ describe('a voice turn', () => {
     expect(told).toEqual([true, false, false])
   })
 
+  it("keeps Opti.app's conversations and the typed ones apart", async () => {
+    const contexts: string[] = []
+    optiDeps.brain = async o => { contexts.push(o.context); return { text: '', usd: 0 } }
+    const where = async (body: object) => ((await sent(await post(body)))[0] as Extract<Event, { type: 'start' }>).thread_id
+    const typed = await where({ text: 'how is it going?' })
+    const spoken = await where({ text: 'how is it going?', thread_id: 'voice', device: 'mac', voice: true })
+    expect(spoken).not.toBe(typed)
+    expect(await where({ text: 'and now?', thread_id: 'voice', device: 'mac', voice: true })).toBe(spoken)
+    expect(await where({ text: 'and now?' })).toBe(typed)
+    expect(contexts.map(c => c.includes('separate from the ones Will types'))).toEqual([false, true, true, false])
+  })
+
   it('speaks the line before a tool while the tool still runs', async () => {
     const events: Event[] = []
     let during: string[] = []

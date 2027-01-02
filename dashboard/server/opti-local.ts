@@ -86,26 +86,33 @@ export function memory(): string {
 
 // ---------- conversations ----------
 
-export type Thread = { id: number; title: string; session_id: string | null; created_at: number; updated_at: number; music_paused: number }
+export type Thread = { id: number; title: string; session_id: string | null; created_at: number; updated_at: number; music_paused: number; voice: number }
 export type Msg = { id: number; thread_id: number; who: 'you' | 'bot'; text: string; meta: string; at: number }
 const IDLE_S = 2 * 3600
+const VOICE_IDLE_S = 30 * 60
 const now = () => Math.floor(Date.now() / 1000)
 
 export const thread = (id: number) => db.prepare('SELECT * FROM jarvis_threads WHERE id = ?').get(id) as Thread | undefined
 
-export function newThread(): Thread {
-  const r = db.prepare('INSERT INTO jarvis_threads (created_at, updated_at) VALUES (?, ?)').run(now(), now())
+export function newThread(voice = false): Thread {
+  const r = db.prepare('INSERT INTO jarvis_threads (created_at, updated_at, voice) VALUES (?, ?, ?)').run(now(), now(), voice ? 1 : 0)
   return thread(Number(r.lastInsertRowid))!
 }
 
-/** The conversation to talk in: the one asked for, else the latest if it was active in the last 2 hours, else a new one. */
+/** The conversation to talk in: the one asked for, else the latest (never one of Opti.app's) if it was active in the last 2 hours, else a new one. */
 export function threadFor(id?: number): Thread {
   if (id) {
     const t = thread(id)
     if (t) return t
   }
-  const latest = db.prepare('SELECT * FROM jarvis_threads ORDER BY updated_at DESC LIMIT 1').get() as Thread | undefined
+  const latest = db.prepare('SELECT * FROM jarvis_threads WHERE voice = 0 ORDER BY updated_at DESC LIMIT 1').get() as Thread | undefined
   return latest && now() - latest.updated_at < IDLE_S && !id ? latest : newThread()
+}
+
+/** Opti.app's conversation: its last one while that is fresh, else a new one, so a spoken question never carries the long typed chat. */
+export function voiceThread(): Thread {
+  const latest = db.prepare('SELECT * FROM jarvis_threads WHERE voice = 1 ORDER BY updated_at DESC, id DESC LIMIT 1').get() as Thread | undefined
+  return latest && now() - latest.updated_at < VOICE_IDLE_S ? latest : newThread(true)
 }
 
 export const threads = (limit = 60) =>
@@ -127,6 +134,8 @@ export const unanswered = () =>
   db.prepare(`SELECT t.* FROM jarvis_threads t JOIN jarvis_messages m ON m.id = (SELECT max(id) FROM jarvis_messages WHERE thread_id = t.id)
     WHERE m.who = 'you' AND m.at > ?`).all(now() - 1800) as Thread[]
 
+/** In use without a word said, such as swiping through Flow. */
+export const touchThread = (id: number) => db.prepare('UPDATE jarvis_threads SET updated_at = ? WHERE id = ?').run(now(), id)
 // a scheduled routine's thread must not be "the latest": Siri and fleet ask would land in it
 export const retireThread = (id: number) => db.prepare('UPDATE jarvis_threads SET updated_at = ? WHERE id = ?').run(now() - IDLE_S, id)
 export const setThreadSession = (id: number, sid: string) => db.prepare('UPDATE jarvis_threads SET session_id = ? WHERE id = ?').run(sid, id)

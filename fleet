@@ -681,7 +681,7 @@ def read(args):
     if isinstance(data, dict) and isinstance(data.get('messages'), list):
         for m in data['messages'][-last:]:
             text = m['text'] if len(m['text']) < 3000 else m['text'][:3000] + ' …'
-            print(f"[tool] {text}" if m['role'] == 'tool' else f"{m['role'].upper()}: {text}\n")
+            print(f"[tool] {text}" if m.get('role') == 'tool' else f"{(m.get('role') or m['who']).upper()}: {text}\n")  # who: one of Opti's own conversations
         return
     print(json.dumps(data, indent=1)[:60_000])
 
