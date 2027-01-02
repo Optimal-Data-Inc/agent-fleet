@@ -216,7 +216,7 @@ final class Shell: NSObject, NSApplicationDelegate {
     }
     func interrupted(speaking: Bool) { // you talked over her, or held the key while she answered
         panel.interrupt()
-        followup = woke && speaking // said over her voice: perhaps to someone else
+        followup = false // cutting in on her is talking to her: judging it "for someone else" left a real interruption unanswered
         endAfterIdle = false
         state = .listening
         armQuiet()
