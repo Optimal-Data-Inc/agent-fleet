@@ -189,7 +189,6 @@ struct IdeaItems: View {
     @State private var waiting: [String] = []
     @State private var draft = ""
     @State private var showDone = false
-    @State private var busy = ""
     @State private var summary = ""
     @State private var seed: NewAgentSeed?
     @State private var sorting = false
@@ -244,13 +243,13 @@ struct IdeaItems: View {
             }
             if scope == .priority && !fleet.all { // ranking is one project's
                 Section {
-                    Button(busy == "rank" ? "Ranking…" : "Rank my notes again", systemImage: "sparkles") { ai("rank", "/api/ideas/rank") }.disabled(!busy.isEmpty)
+                    Button(fleet.notesAI == "rank" ? "Ranking…" : "Rank my notes again", systemImage: "sparkles") { ai("rank", "/api/ideas/rank") }.disabled(!fleet.notesAI.isEmpty)
                     if !summary.isEmpty { Text(summary).font(.footnote).foregroundStyle(.secondary) }
                 }
             }
             if listName == "Brain Dump", !open.isEmpty { Button("Sort one at a time", systemImage: "rectangle.stack") { sorting = true } }
             if listName == "Brain Dump", !fleet.all, open.contains(where: { $0.suggestion == nil }) {
-                Button(busy == "sort" ? "Sorting…" : "Suggest a list for each note", systemImage: "sparkles") { ai("sort", "/api/ideas/sort") }.disabled(!busy.isEmpty)
+                Button(fleet.notesAI == "sort" ? "Sorting…" : "Suggest a list for each note", systemImage: "sparkles") { ai("sort", "/api/ideas/sort") }.disabled(!fleet.notesAI.isEmpty)
             }
             // drag to reorder where the order is yours: a checklist, or a list sorted by "My order"
             if !waiting.isEmpty {
@@ -380,12 +379,12 @@ struct IdeaItems: View {
         change { try await $0.note(body) }
     }
     private func ai(_ kind: String, _ path: String) {
-        guard let client = fleet.client else { return }
-        busy = kind
+        guard let client = fleet.client, fleet.notesAI.isEmpty else { return }
+        fleet.notesAI = kind
         Task {
             struct Ranked: Decodable { let summary: String? }
-            do { let r: Ranked = try await client.post(path); if kind == "rank" { summary = r.summary ?? "" }; await load() } catch { fleet.toast = error.localizedDescription }
-            busy = ""
+            do { let r: Ranked = try await client.post(path, timeout: FleetClient.aiTimeout); if kind == "rank" { summary = r.summary ?? "" }; await load() } catch { fleet.toast = error.localizedDescription }
+            fleet.notesAI = ""
         }
     }
 

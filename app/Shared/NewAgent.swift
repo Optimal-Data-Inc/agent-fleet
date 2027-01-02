@@ -143,13 +143,13 @@ struct NewAgentSheet: View {
     }
     private func improve() {
         ai("improve") { c in
-            let r: Improved = try await c.post("/api/ai/improve", ["text": prompt, "cwd": cwd])
+            let r: Improved = try await c.post("/api/ai/improve", ["text": prompt, "cwd": cwd], timeout: FleetClient.aiTimeout)
             before = prompt; prompt = r.prompt; improved = r
         }
     }
     private func suggest() {
         ai("suggest") { c in
-            let r: Route = try await c.post("/api/ai/recommend", ["task": prompt])
+            let r: Route = try await c.post("/api/ai/recommend", ["task": prompt], timeout: FleetClient.aiTimeout)
             route = r; profile = ""; tool = r.tool; model = r.model; effort = r.effort
         }
     }

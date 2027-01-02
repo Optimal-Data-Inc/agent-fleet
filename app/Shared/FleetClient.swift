@@ -87,7 +87,13 @@ struct FleetClient {
     }
 
     func get<T: Decodable>(_ path: String) async throws -> T { try Self.decoder.decode(T.self, from: try await data(request("GET", path))) }
-    func post<T: Decodable>(_ path: String, _ body: [String: Any] = [:]) async throws -> T { try Self.decoder.decode(T.self, from: try await data(request("POST", path, json: body))) }
+    /// For a button that waits while an AI works: longer than the server's own longest limit (ranking, 240 s in server/ai.ts), so its answer or error arrives.
+    static let aiTimeout: TimeInterval = 250
+    func post<T: Decodable>(_ path: String, _ body: [String: Any] = [:], timeout: TimeInterval? = nil) async throws -> T {
+        var r = request("POST", path, json: body)
+        if let timeout { r.timeoutInterval = timeout }
+        return try Self.decoder.decode(T.self, from: try await data(r))
+    }
     /// A change whose answer doesn't matter.
     func run(_ method: String, _ path: String, _ body: [String: Any] = [:]) async throws { _ = try await data(request(method, path, json: method == "DELETE" ? nil : body)) }
 

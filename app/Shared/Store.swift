@@ -26,6 +26,8 @@ final class Fleet {
     var stale = false
     var locked = false
     var toast: String?
+    /// "sort" or "rank" while an AI works on your notes. Kept here, not in the list's screen: leaving the list and coming back must not offer a second paid run.
+    var notesAI = ""
     /// Set by a notification tap; the shell opens that agent and clears it.
     var openAgent: String?
     /// Set by a tap on Opti's notification: the conversation to open in her tab, which clears it.

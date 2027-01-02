@@ -53,9 +53,11 @@ private func fixture(_ name: String) throws -> Data {
 
 final class Stub: URLProtocol {
     nonisolated(unsafe) static var answer: (Int, String) = (200, "{}")
+    nonisolated(unsafe) static var waits: [String: TimeInterval] = [:] // how long each path was given to answer
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
+        Self.waits[request.url!.path] = request.timeoutInterval
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: Self.answer.0, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(Self.answer.1.utf8))
         client?.urlProtocolDidFinishLoading(self)
@@ -73,6 +75,11 @@ final class Stub: URLProtocol {
     await #expect(throws: FleetError.server("already answered", 409)) { try await client.run("POST", "/api/ask/x/answer") }
     Stub.answer = (502, "<html>bad gateway</html>") // tailscale serve when the dashboard is down
     await #expect(throws: FleetError.unreachable) { try await client.run("GET", "/api/agents") }
+    // an AI's answer is waited for longer than the server lets it take (240 s at most); everything else gives up at 20
+    Stub.answer = (200, "{}")
+    let _: AnyDecodable? = try? await client.post("/api/ideas/rank", timeout: FleetClient.aiTimeout)
+    let _: AnyDecodable? = try? await client.post("/api/pair")
+    #expect(Stub.waits["/api/ideas/rank"] ?? 0 > 240 && Stub.waits["/api/pair"] == 20)
 }
 
 @Test func toolCallsCollapseIntoRuns() {
