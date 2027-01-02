@@ -337,5 +337,7 @@ final class Speech {
         request?.endAudio(); request = nil
         engine.inputNode.removeTap(onBus: 0)
         if engine.isRunning { engine.stop() }
+        // left on, echo cancelling keeps hold of the microphone and the "Hey Opti" listener hears nothing usable after a conversation
+        try? engine.inputNode.setVoiceProcessingEnabled(false)
     }
 }

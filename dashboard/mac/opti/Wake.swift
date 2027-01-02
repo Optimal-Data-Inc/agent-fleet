@@ -23,6 +23,7 @@ final class Wake {
     private var stuck: DispatchWorkItem?
     private var delay = 1.0
     private var awake = false
+    private var heardAny = false
     private var skip = 0               // words up to the end of the phrase, for when a later guess respells it
     private var done = ""              // this utterance's settled text
     private var text = ""              // this utterance so far
@@ -54,7 +55,7 @@ final class Wake {
     }
 
     private func open() {
-        awake = false; done = ""; text = ""; heardTo = .zero; cut = .positiveInfinity
+        awake = false; heardAny = false; done = ""; text = ""; heardTo = .zero; cut = .positiveInfinity
         session = Task { @MainActor [weak self] in
             var why = "The recogniser stopped"
             do { try await self?.listen() } catch { why = error.localizedDescription }
@@ -79,9 +80,12 @@ final class Wake {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: r)
         delay = min(delay * 2, 60) // back to a second once it hears words
     }
+    /// To ~/.fleet/opti-app.log: what the listener is doing, never what it heard.
+    private func note(_ s: String) { FileHandle.standardError.write(Data("\(Date()) wake: \(s)\n".utf8)) }
     private func report(_ on: Bool, _ why: String?) {
         guard listening != on || problem != why else { return }
         listening = on; problem = why
+        note(on ? "listening" : "off\(why.map { ": \($0)" } ?? "")")
         onChange()
     }
 
@@ -123,6 +127,7 @@ final class Wake {
     private func take(_ said: String, from: CMTime, to: CMTime, final: Bool) {
         stuck?.cancel()
         delay = 1
+        if !heardAny { heardAny = true; note("hearing words") } // sound is arriving and being turned into text
         if from >= cut { done = ""; cut = .positiveInfinity }
         heardTo = to
         let now = [done, said.trimmingCharacters(in: .whitespacesAndNewlines)].filter { !$0.isEmpty }.joined(separator: " ")
@@ -137,6 +142,7 @@ final class Wake {
             awake = true; cut = .positiveInfinity
             skip = words(now).count - words(rest).count
             pause?.cancel()
+            note("woke")
             return onWake(rest)
         }
         if grew { settle(after: 1) }
