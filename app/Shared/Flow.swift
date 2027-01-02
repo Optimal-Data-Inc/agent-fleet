@@ -37,6 +37,9 @@ struct FlowView: View {
                 }
             }
         }
+        #if os(macOS)
+        .frame(minWidth: 900, minHeight: 560) // a Mac sheet fits its content, and a bare List asks for no height
+        #endif
         .interactiveDismissDisabled(started)
         .onAppear { round = Self.round(saved: saved, agents) }
         // fleet://flow or Opti: straight into the round, once the agents are here. With nobody to put in it, the picker stays
