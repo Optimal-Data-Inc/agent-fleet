@@ -110,6 +110,9 @@ final class Hands: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     private var idle: Timer?
     private var handAt = Date()
     private var asked = false // macOS gets the scrolling question once per launch
+    private var frames = 0, seen = 0, wasPinched = false // for the log only
+    /// To ~/.fleet/opti-app.log: what gestures are doing, never a picture.
+    private func note(_ s: String) { FileHandle.standardError.write(Data("\(Date()) hands: \(s)\n".utf8)) }
 
     override init() {
         super.init()
@@ -128,12 +131,15 @@ final class Hands: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     }
 
     func start() {
-        guard !on, mayScroll() else { return }
+        guard !on else { return }
+        guard mayScroll() else { return note("not allowed to scroll") }
+        note("on, asking for the camera")
         on = true
         AVCaptureDevice.requestAccess(for: .video) { [weak self] ok in // asks the first time only
             DispatchQueue.main.async {
                 guard let self, self.on, self.session == nil else { return } // turned off while macOS was asking
                 if ok { self.open() } else {
+                    self.note("camera not allowed")
                     self.stop()
                     self.onProblem("Gestures need the camera. Allow Opti in System Settings → Privacy & Security → Camera, then turn gestures on again.", "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera")
                 }
@@ -143,6 +149,7 @@ final class Hands: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     func stop() {
         idle?.invalidate(); idle = nil
         if let s = session { session = nil; queue.async { s.stopRunning() } }
+        if on { note("off") }
         on = false
     }
 
@@ -162,7 +169,8 @@ final class Hands: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         idle = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
             if let self, Date().timeIntervalSince(handAt) > Feel.idleOff { stop() }
         }
-        queue.async { [self] in gestures = Gestures(); last = 0; s.startRunning() }
+        note("camera open: \(camera.localizedName)")
+        queue.async { [self] in gestures = Gestures(); last = 0; frames = 0; seen = 0; wasPinched = false; s.startRunning() }
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput frame: CMSampleBuffer, from connection: AVCaptureConnection) {
@@ -173,6 +181,13 @@ final class Hands: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         let shape = Double(CVPixelBufferGetWidth(picture)) / Double(CVPixelBufferGetHeight(picture))
         let hand = request.results?.first.flatMap { see($0, shape: shape, mirrored: connection.isVideoMirrored) }
         let did = gestures.take(hand, at: t)
+        frames += 1
+        if hand != nil { seen += 1 }
+        if frames == 1 { note("first picture") }
+        if hand != nil, seen == 1 { note("first hand") }
+        if frames % 200 == 0 { note("\(frames) pictures, a hand in \(seen)") }
+        if gestures.pinched != wasPinched { wasPinched = gestures.pinched; note(wasPinched ? "pinch" : "pinch ended") }
+        if let sw = did.swipe { note("swipe \(sw.rawValue)") }
         guard hand != nil else { return }
         DispatchQueue.main.async { [self] in
             guard on, output === session?.outputs.first else { return } // a frame from before it was turned off
@@ -199,6 +214,7 @@ final class Hands: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     private func mayScroll() -> Bool {
         if CGPreflightPostEventAccess() { return true }
         if !asked { asked = true; if CGRequestPostEventAccess() { return true } }
+        note("macOS refuses scrolling")
         onProblem("Gestures are off: macOS isn't letting Opti scroll. In System Settings → Privacy & Security, allow Opti under “System & App Protection Override” if you have it, else under Accessibility. If it is already on there, remove it and add it again. Then turn gestures on again.",
                   "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
         return false
