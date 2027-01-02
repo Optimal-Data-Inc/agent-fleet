@@ -272,7 +272,16 @@ final class Speech {
         request = req
         let input = engine.inputNode
         input.removeTap(onBus: 0)
-        try input.__installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0), error: ()) { [level] buf, _ in req.append(buf); level?.hear(buf) } // macOS 27 throwing tap (Swift-refined name); switch to the refined name when AVFAudio ships one
+        // echo cancelling hands over several channels on this Mac (7), and the recogniser hears nothing in those: give it the first, which is the cleaned-up voice
+        let format = input.outputFormat(forBus: 0)
+        let mono = format.channelCount > 1 ? AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: format.sampleRate, channels: 1, interleaved: false) : nil
+        try input.__installTap(onBus: 0, bufferSize: 1024, format: format, error: ()) { [level] buf, _ in // macOS 27 throwing tap (Swift-refined name)
+            level?.hear(buf)
+            guard let mono, let from = buf.floatChannelData?[0], let one = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: buf.frameLength), let to = one.floatChannelData?[0] else { return req.append(buf) }
+            to.update(from: from, count: Int(buf.frameLength))
+            one.frameLength = buf.frameLength
+            req.append(one)
+        }
         task = recognizer.recognitionTask(with: req) { [weak self] result, error in
             let text = result?.bestTranscription.formattedString
             let final = result?.isFinal ?? false
