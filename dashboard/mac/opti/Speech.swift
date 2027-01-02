@@ -124,6 +124,7 @@ final class Speech {
     private var doubt: DispatchWorkItem?
     private var said: String { yours(heard, over: spoken, past: strays, kept: kept) }
     private var warnedOnDevice = false
+    private var noted = false // one "hearing words" log line per recogniser
     private var feeder: (() -> Void)? // set while the wake listener's mic supplies the words; calling it closes that mic
     var fed: Bool { feeder != nil }
     private var pending: (() -> Void)? // set while waiting for the final transcript; calling it delivers it
@@ -154,6 +155,7 @@ final class Speech {
             engine.prepare()
             try engine.start()
         } catch { stopAll(); throw error }
+        note("open, hands-free \(handsFree)")
         if handsFree { startTicking() }
     }
     private func startTicking() {
@@ -175,10 +177,19 @@ final class Speech {
     /// That mic died: open our own. Words already heard go at the pause first.
     func feedLost() {
         guard fed, pending == nil, said.isEmpty else { return }
-        do { try listenAgain() } catch { onError(error.localizedDescription) }
+        listenAgain()
     }
     /// A fresh transcript for the next turn; after "Hey Opti" that is where our own, echo-cancelled mic takes over. A mic that failed is tried again.
-    private func listenAgain() throws { if fed || !engine.isRunning { try start(handsFree: true) } else { try beginTask() } }
+    private func listenAgain(tries: Int = 3) {
+        do { if fed || !engine.isRunning { try start(handsFree: true) } else { try beginTask() } } catch {
+            // right after the "Hey Opti" mic closes, the echo-cancelled one can refuse to open for a moment: without another try she is deaf for the follow-up
+            note("reopen failed (\(error.localizedDescription)), \(tries - 1) more tries")
+            guard tries > 1 else { return onError(error.localizedDescription) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in if let self, self.handsFree, self.task == nil { self.listenAgain(tries: tries - 1) } }
+        }
+    }
+    /// To ~/.fleet/opti-app.log: what the conversation's mic is doing, never what it heard.
+    private func note(_ s: String) { FileHandle.standardError.write(Data("\(Date()) mic: \(s)\n".utf8)) }
 
     /// Hold released: close the mic, wait (up to 600 ms) for the final transcript, hand it over on main.
     func stop(_ done: @escaping (String) -> Void) {
@@ -195,7 +206,7 @@ final class Speech {
     func forceTurnEnd() {
         guard handsFree else { return }
         awaitFinal(closeMic: false) { [self] text in
-            do { try listenAgain() } catch { onError(error.localizedDescription) }
+            listenAgain()
             if !text.isEmpty { onTurnEnd(text) }
         }
     }
@@ -226,6 +237,7 @@ final class Speech {
         else { spoken = "" } // a fresh recogniser in your turn hears only you
         heard = ""; strays = 0
         lastWordsAt = Date()
+        noted = false
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.shouldReportPartialResults = true
         req.requiresOnDeviceRecognition = true
@@ -240,7 +252,7 @@ final class Speech {
             DispatchQueue.main.async {
                 // a stale callback (finished request, or our own cancel) must not touch state
                 guard let self, self.request === req else { return }
-                if let text { self.gotWords(text) }
+                if let text { if !self.noted { self.noted = true; self.note("hearing words") }; self.gotWords(text) }
                 if final, let p = self.pending { return p() }
                 // the recognizer ended on its own: send what it heard (if anything) and listen again, so hands-free never goes deaf
                 if final, self.handsFree { return self.endTurn(self.turn == .yours ? self.said : "") }
@@ -278,7 +290,7 @@ final class Speech {
     func finished() {
         guard handsFree, turn != .yours else { return }
         release()
-        do { try listenAgain() } catch { onError(error.localizedDescription) }
+        listenAgain()
         turn = .yours; spoken = ""
     }
     func interrupt() {
@@ -324,7 +336,7 @@ final class Speech {
     }
 
     private func endTurn(_ text: String) {
-        do { try listenAgain() } catch { onError(error.localizedDescription) } // the engine keeps running
+        listenAgain() // the engine keeps running
         if !text.isEmpty { onTurnEnd(text) }
     }
 
