@@ -652,12 +652,20 @@ struct OptiCardView: View {
             } else {
                 Text(card.title).fontWeight(.semibold) + Text(card.step.map { " · \($0)" } ?? "").foregroundStyle(.secondary)
             }
-            if let t = card.text, !t.isEmpty { Text(t).font(.subheadline) }
+            if let t = card.text, !t.isEmpty {
+                Text(t).font(.subheadline)
+                if card.kind == "status" { CopyButton(text: t).labelStyle(.titleAndIcon).buttonStyle(.bordered).controlSize(.mini).frame(maxWidth: .infinity, alignment: .trailing) }
+            }
             if card.kind == "table", let rows = card.rows {
                 ScrollView(.horizontal) {
                     Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 5) {
                         if let cols = card.columns { GridRow { ForEach(Array(cols.enumerated()), id: \.offset) { Text($1).font(.caption.bold()).foregroundStyle(.secondary) } } }
-                        ForEach(Array(rows.enumerated()), id: \.offset) { _, r in GridRow { ForEach(Array(r.enumerated()), id: \.offset) { Text($1).font(.footnote) } } }
+                        ForEach(Array(rows.enumerated()), id: \.offset) { _, r in GridRow { ForEach(Array(r.enumerated()), id: \.offset) { _, cell in
+                            HStack(spacing: 4) {
+                                Text(cell).font(.footnote)
+                                if !cell.isEmpty { CopyButton(text: cell, label: "Copy \(cell)").labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary) }
+                            }
+                        } } }
                     }
                 }
             }
@@ -674,6 +682,20 @@ struct OptiCardView: View {
             }
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading).background(Color.fleetCard, in: RoundedRectangle(cornerRadius: 14))
+        .textSelection(.enabled) // off by default for a Text: without it nothing on a card can be selected
+    }
+}
+
+/// Copies `text` and shows a tick for a moment. The caller picks the style.
+struct CopyButton: View {
+    let text: String
+    var label = "Copy"
+    @State private var copied = false
+    var body: some View {
+        Button(label, systemImage: copied ? "checkmark" : "doc.on.doc") {
+            Clipboard.copy(text); copied = true
+            Task { try? await Task.sleep(for: .seconds(1.2)); copied = false }
+        }.font(.caption2).help("Copy")
     }
 }
 

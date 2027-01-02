@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, type LiveAgent } from './api.ts'
 import { activity, STATUS_LABEL } from './components.tsx'
+import { copyText } from './files.tsx'
 import { elapsed, layout } from './present.ts'
 import type { Card, Proposal } from './turn.ts'
 
@@ -44,10 +45,11 @@ export function CardView({ card: c, onDismiss }: { card: Card; onDismiss?: () =>
       {close}
       <div className="proposal-text"><b>{c.title}</b>{c.step && <span className="said-done"> · {c.step}</span>}</div>
       {c.text && <div className="proposal-text">{c.text}</div>}
+      {c.kind === 'status' && c.text && <div className="opti-copy"><button type="button" className="btn small tap-copy" onClick={e => copyText(c.text!, e.currentTarget)}>Copy</button></div>}
       {c.kind === 'table' && c.rows && (
         <table className="opti-table">
           {c.columns && <thead><tr>{c.columns.map((h, j) => <th key={j}>{h}</th>)}</tr></thead>}
-          <tbody>{c.rows.map((r, j) => <tr key={j}>{r.map((v, n) => <td key={n}>{v}</td>)}</tr>)}</tbody>
+          <tbody>{c.rows.map((r, j) => <tr key={j}>{r.map((v, n) => <td key={n}>{v}{v && <button type="button" className="cell-copy tap-copy" title="Copy" aria-label={`Copy ${v}`} onClick={e => copyText(v, e.currentTarget)}>⧉</button>}</td>)}</tr>)}</tbody>
         </table>
       )}
     </div>

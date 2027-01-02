@@ -232,9 +232,12 @@ struct FileViewer: View {
 }
 
 enum Clipboard {
-    static func copy(_ s: String) {
+    #if os(macOS)
+    @MainActor static var board = NSPasteboard.general // the tests use their own, so they never touch what you copied
+    #endif
+    @MainActor static func copy(_ s: String) {
         #if os(macOS)
-        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(s, forType: .string)
+        board.clearContents(); board.setString(s, forType: .string)
         #else
         UIPasteboard.general.string = s
         #endif

@@ -387,6 +387,64 @@ final class Stub: URLProtocol {
     #expect(model.cards.isEmpty)
 }
 
+/// Borderless, so macOS leaves it off screen, and still able to take a selection.
+private final class KeyWindow: NSWindow { override var canBecomeKey: Bool { true } }
+
+/// A card's words can be selected and copied, and its Copy buttons copy exactly the text or the cell, clicked in an off-screen window.
+@MainActor @Test func optiCardsCopy() async throws {
+    let board = NSPasteboard.withUniqueName()
+    Clipboard.board = board
+    defer { Clipboard.board = .general; board.releaseGlobally() }
+
+    func open(_ json: String) async throws -> NSWindow {
+        let card = try FleetClient.decoder.decode(OptiCard.self, from: Data(json.utf8))
+        let window = KeyWindow(contentRect: NSRect(x: -5000, y: -5000, width: 400, height: 220), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: OptiCardView(card: card).frame(width: 400, height: 220, alignment: .top))
+        window.makeKeyAndOrderFront(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(300))
+        return window
+    }
+    func mouse(_ type: NSEvent.EventType, _ p: NSPoint, _ w: NSWindow) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+    /// What Edit's Select All and Copy give on each text of the card, read onto the test's board instead of the real one.
+    func selected(_ w: NSWindow) throws -> Set<String> {
+        func texts(_ v: NSView) -> [NSView] { v.subviews.flatMap { (String(describing: type(of: $0)).contains("TextInteraction") ? [$0] : []) + texts($0) } }
+        return try Set(texts(#require(w.contentView)).compactMap { text in
+            w.makeFirstResponder(text)
+            NSApp.sendAction(#selector(NSText.selectAll(_:)), to: text, from: nil)
+            board.clearContents()
+            (text.validRequestor(forSendType: .string, returnType: nil) as? NSServicesMenuRequestor)?.writeSelection?(to: board, types: [.string])
+            return board.string(forType: .string)
+        })
+    }
+    /// Everything a sweep of clicks over the card puts on the clipboard.
+    func clicks(_ w: NSWindow) async throws -> Set<String> {
+        var got: Set<String> = []
+        for y in stride(from: 4.0, to: 220, by: 8) { for x in stride(from: 4.0, to: 400, by: 8) {
+            board.clearContents()
+            w.sendEvent(try mouse(.mouseMoved, NSPoint(x: x, y: y), w))
+            NSApp.postEvent(try mouse(.leftMouseUp, NSPoint(x: x, y: y), w), atStart: false)
+            w.sendEvent(try mouse(.leftMouseDown, NSPoint(x: x, y: y), w))
+            await Task.yield()
+            if let s = board.string(forType: .string) { got.insert(s) }
+        } }
+        return got
+    }
+
+    let status = try await open(#"{"kind":"status","title":"Heading","text":"first line\n\nthird line"}"#)
+    defer { status.close() }
+    #expect(try await clicks(status) == ["first line\n\nthird line"])
+    #expect(try selected(status) == ["Heading", "first line\n\nthird line"])
+
+    let table = try await open(#"{"kind":"table","title":"Heading","columns":["A","B"],"rows":[["one","two words"],["three",""]]}"#)
+    defer { table.close() }
+    #expect(try await clicks(table) == ["one", "two words", "three"])
+    #expect(try selected(table).isSuperset(of: ["Heading", "one", "two words", "three"]))
+}
+
 /// Opti's helpers come on their own list: they open by name although no project shows them, and a report is loaded once.
 @MainActor @Test func optiHelpersOpenAndReportsLoadOnce() throws {
     let rows = try #require(try JSONSerialization.jsonObject(with: fixture("agents.json")) as? [[String: Any]])
